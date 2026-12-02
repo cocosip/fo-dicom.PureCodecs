@@ -62,8 +62,14 @@ namespace FellowOakDicom.PureCodecs.Rle
 
         private static byte[] ToArray(IByteBuffer buffer)
         {
+            var data = buffer.Data;
+            if (data.LongLength == buffer.Size)
+            {
+                return data;
+            }
+
             var bytes = new byte[buffer.Size];
-            Buffer.BlockCopy(buffer.Data, 0, bytes, 0, bytes.Length);
+            Buffer.BlockCopy(data, 0, bytes, 0, bytes.Length);
             return bytes;
         }
     }

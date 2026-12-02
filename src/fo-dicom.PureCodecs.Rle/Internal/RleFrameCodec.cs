@@ -1,5 +1,6 @@
 using System;
-using System.Collections.Generic;
+using System.Buffers;
+using System.Buffers.Binary;
 using FellowOakDicom.Imaging;
 using FellowOakDicom.Imaging.Codec;
 
@@ -30,35 +31,43 @@ namespace FellowOakDicom.PureCodecs.Rle.Internal
                 throw CreateException($"RLE Lossless raw frame length {rawFrame.Length} is shorter than expected length {layout.FrameLength}.");
             }
 
-            var segments = new List<byte[]>(layout.SegmentCount);
-            var offsets = new int[layout.SegmentCount];
-            var offset = RleHeader.Length;
-
-            for (var segmentIndex = 0; segmentIndex < layout.SegmentCount; segmentIndex++)
+            var segmentCapacity = RleSegmentCodec.GetMaximumEncodedLength(layout.PixelCount);
+            var capacity = checked(RleHeader.Length + layout.SegmentCount * (segmentCapacity + (segmentCapacity & 1)));
+            if (capacity <= 1024)
             {
-                offsets[segmentIndex] = offset;
-                var segment = ExtractSegment(rawFrame, layout, segmentIndex);
-                var encoded = RleSegmentCodec.Encode(segment);
-                segments.Add(encoded);
-                offset += encoded.Length + (encoded.Length % 2);
+                return EncodeFrame(rawFrame, layout, stackalloc byte[capacity]);
             }
 
-            var frame = new byte[offset];
-            var headerBytes = new RleHeader(offsets).ToBytes();
-            Buffer.BlockCopy(headerBytes, 0, frame, 0, headerBytes.Length);
-
-            offset = RleHeader.Length;
-            foreach (var segment in segments)
+            var buffer = ArrayPool<byte>.Shared.Rent(capacity);
+            try
             {
-                Buffer.BlockCopy(segment, 0, frame, offset, segment.Length);
-                offset += segment.Length;
-                if (segment.Length % 2 != 0)
+                return EncodeFrame(rawFrame, layout, buffer.AsSpan(0, capacity));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+
+        private static byte[] EncodeFrame(byte[] rawFrame, RlePixelLayout layout, Span<byte> buffer)
+        {
+            var header = buffer.Slice(0, RleHeader.Length);
+            header.Clear();
+            BinaryPrimitives.WriteInt32LittleEndian(header, layout.SegmentCount);
+            Span<byte> literals = stackalloc byte[132];
+            var offset = RleHeader.Length;
+            for (var segmentIndex = 0; segmentIndex < layout.SegmentCount; segmentIndex++)
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(header.Slice((segmentIndex + 1) * sizeof(int)), offset);
+                offset += RleSegmentCodec.Encode(rawFrame, layout.GetSegmentOffset(segmentIndex), layout.PixelStride,
+                    layout.PixelCount, buffer, offset, literals);
+                if ((offset & 1) != 0)
                 {
-                    frame[offset++] = 0;
+                    buffer[offset++] = 0;
                 }
             }
 
-            return frame;
+            return buffer.Slice(0, offset).ToArray();
         }
 
         public static byte[] DecodeFrame(DicomPixelData pixelData, byte[] rleFrame)
@@ -92,52 +101,11 @@ namespace FellowOakDicom.PureCodecs.Rle.Internal
                     throw CreateException("RLE Lossless segment offsets must be strictly increasing.");
                 }
 
-                var encodedSegment = new byte[end - start];
-                Buffer.BlockCopy(rleFrame, start, encodedSegment, 0, encodedSegment.Length);
-                var segment = DecodePossiblyPaddedSegment(encodedSegment, layout.PixelCount);
-                CopySegmentToFrame(segment, rawFrame, layout, segmentIndex);
+                RleSegmentCodec.Decode(rleFrame, start, end, rawFrame, layout.GetSegmentOffset(segmentIndex),
+                    layout.PixelStride, layout.PixelCount, allowPadding: true);
             }
 
             return rawFrame;
-        }
-
-        private static byte[] ExtractSegment(byte[] rawFrame, RlePixelLayout layout, int segmentIndex)
-        {
-            var segment = new byte[layout.PixelCount];
-            var sampleIndex = segmentIndex / layout.BytesAllocated;
-            var byteIndex = layout.BytesAllocated - 1 - (segmentIndex % layout.BytesAllocated);
-
-            for (var pixelIndex = 0; pixelIndex < layout.PixelCount; pixelIndex++)
-            {
-                segment[pixelIndex] = rawFrame[layout.GetRawOffset(pixelIndex, sampleIndex, byteIndex)];
-            }
-
-            return segment;
-        }
-
-        private static void CopySegmentToFrame(byte[] segment, byte[] rawFrame, RlePixelLayout layout, int segmentIndex)
-        {
-            var sampleIndex = segmentIndex / layout.BytesAllocated;
-            var byteIndex = layout.BytesAllocated - 1 - (segmentIndex % layout.BytesAllocated);
-
-            for (var pixelIndex = 0; pixelIndex < layout.PixelCount; pixelIndex++)
-            {
-                rawFrame[layout.GetRawOffset(pixelIndex, sampleIndex, byteIndex)] = segment[pixelIndex];
-            }
-        }
-
-        private static byte[] DecodePossiblyPaddedSegment(byte[] encodedSegment, int expectedLength)
-        {
-            try
-            {
-                return RleSegmentCodec.Decode(encodedSegment, expectedLength);
-            }
-            catch (DicomCodecException) when (encodedSegment.Length > 0 && encodedSegment[encodedSegment.Length - 1] == 0)
-            {
-                var unpadded = new byte[encodedSegment.Length - 1];
-                Buffer.BlockCopy(encodedSegment, 0, unpadded, 0, unpadded.Length);
-                return RleSegmentCodec.Decode(unpadded, expectedLength);
-            }
         }
 
         private static DicomCodecException CreateException(string message)
@@ -145,7 +113,7 @@ namespace FellowOakDicom.PureCodecs.Rle.Internal
             return new DicomCodecException(message);
         }
 
-        private sealed class RlePixelLayout
+        private readonly struct RlePixelLayout
         {
             private RlePixelLayout(
                 int width,
@@ -176,6 +144,7 @@ namespace FellowOakDicom.PureCodecs.Rle.Internal
             public int SegmentCount => SamplesPerPixel * BytesAllocated;
 
             public int FrameLength => PixelCount * SamplesPerPixel * BytesAllocated;
+            public int PixelStride => PlanarConfiguration == PlanarConfiguration.Planar ? BytesAllocated : SegmentCount;
 
             public static RlePixelLayout From(DicomPixelData pixelData)
             {
@@ -192,14 +161,12 @@ namespace FellowOakDicom.PureCodecs.Rle.Internal
                     pixelData.PlanarConfiguration);
             }
 
-            public int GetRawOffset(int pixelIndex, int sampleIndex, int byteIndex)
+            public int GetSegmentOffset(int segmentIndex)
             {
-                if (PlanarConfiguration == PlanarConfiguration.Planar && SamplesPerPixel > 1)
-                {
-                    return sampleIndex * PixelCount * BytesAllocated + pixelIndex * BytesAllocated + byteIndex;
-                }
-
-                return pixelIndex * SamplesPerPixel * BytesAllocated + sampleIndex * BytesAllocated + byteIndex;
+                var sampleIndex = segmentIndex / BytesAllocated;
+                var byteIndex = BytesAllocated - 1 - (segmentIndex % BytesAllocated);
+                var planeSize = PlanarConfiguration == PlanarConfiguration.Planar ? PixelCount * BytesAllocated : BytesAllocated;
+                return sampleIndex * planeSize + byteIndex;
             }
         }
     }

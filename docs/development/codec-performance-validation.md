@@ -7,10 +7,8 @@ existing results and regression commands.
 
 ## Execution Workflow
 
-**Starting point:** The first stage is RLE Lossless. The paired validation
-runner and formal timing results are pending. The existing interoperability
-runner checks both cross-decoding directions. The existing BenchmarkDotNet
-suite measures PureCodecs only.
+**Current checkpoint:** The [RLE Lossless comparison](#rle-lossless-comparison)
+met the timing, correctness, and regression gates on Windows x64. JPEG is the next stage.
 
 1. **Choose the first open stage.** Read the latest stage report if one is
    available. Begin with RLE for the first run and use the order below for
@@ -48,10 +46,36 @@ suite measures PureCodecs only.
    stage report from this section once available. Move to the next stage
    only after [all completion criteria](#evidence-and-stage-completion) pass.
 
-The first implementation step for paired validation is to add RLE coverage
-to the comparison tooling. The baseline worker command above provides an
-existing regression check. Formal acceptance also requires four-way pixel
-and DICOM checks and paired measurements on both public API paths.
+### RLE Lossless Comparison
+
+After the Release build, run the four-way correctness checks and paired
+timings from the repository root. Choose a new output directory for each run.
+Append `--validate-only` to run the correctness checks alone.
+
+```powershell
+dotnet run --project tools/fo-dicom.PureCodecs.InteropValidation -c Release --no-build -- --rle-compare artifacts/rle-validation/new-run
+```
+
+On 2026-12-02, the Windows x64 .NET 10 Release run passed 100 dataset paths,
+including both decoders on the original external RLE fixture. It checked 164
+decoded frames and 40 paired encoded-frame comparisons. All paired encoded
+frames matched, and all 38 encoded-frame comparisons shared with the frozen
+pre-optimization run retained the same bytes. All 50 performance cases met
+the `1.00` limit. The largest PureCodecs-to-reference ratio in each group was:
+
+| Public boundary | Encode | Decode |
+| --- | ---: | ---: |
+| `IDicomCodec` | 0.69 | 0.78 |
+| `DicomTranscoder` | 0.64 | 0.79 |
+
+The run used logical CPU 4 (mask `0x10`) and the Windows High Performance
+power plan. The manifest, byte checks, ordered batches, and timing summary
+are under `artifacts/rle-validation/short-batches/`. Previous runs remain
+under `artifacts/rle-validation/`, including the run that reproduced the
+original decode bottleneck and the runs with inconclusive timing cases.
+The Release regression suite passed 934 tests, the isolation matrix passed
+114 dataset rows across 12 syntaxes after a JPEG Baseline worker retry, and
+package consumer smoke passed on modern .NET and .NET Framework 4.7.2.
 
 ## Order of Work
 
@@ -266,7 +290,9 @@ separately for encode and decode at each public API boundary.
 2. Measure Release builds on the same idle machine, with Windows x64 and
    .NET 10 as the initial acceptance environment. Use the same logical
    CPU affinity and GC settings, fixed power settings, normal release SIMD
-   dispatch, and one synchronous caller. Run one implementation at a time.
+   dispatch, and one synchronous caller. Explicitly pin both workers to the
+   same logical CPU and verify the reported affinity. Run one implementation
+   at a time.
    Record exposed codec worker settings and any remaining threading behavior
    of the public API. Label other runtime and OS results separately.
 3. Time in-memory public calls with readable output on return. Include codec
@@ -281,9 +307,11 @@ separately for encode and decode at each public API boundary.
    use the same output lifetime on both sides.
 4. Collect at least three independent paired process rounds. Warm each case
    to steady state and use the same measured operation count on both sides,
-   with at least ten operations per round. Batch short operations and alternate
-   which implementation runs first. Record counts, elapsed time, and order
-   for every round. Use the operation-weighted mean for encode and the median
+   with at least ten operations per round. Warm both workers for each case,
+   then alternate short measurement batches for that case on the same core.
+   Reverse the starting side between pairs and independent rounds. Record
+   counts, elapsed time, order, and CPU affinity for each batch. Use the
+   operation-weighted mean for encode and the median
    of the per-round times per operation for decode. Report milliseconds per
    frame or dataset, throughput, managed bytes allocated, and GC counts.
    Where available, report peak process working set for both workers.

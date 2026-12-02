@@ -21,27 +21,62 @@ namespace FellowOakDicom.PureCodecs.Rle.Internal
             }
 
             var output = new byte[expectedLength];
-            var inputIndex = 0;
+            Decode(encoded, 0, encoded.Length, output, 0, 1, expectedLength, allowPadding: false);
+            return output;
+        }
+
+        public static void Decode(byte[] encoded, int inputIndex, int inputEnd, byte[] output,
+            int destinationIndex, int stride, int expectedLength, bool allowPadding)
+        {
             var outputIndex = 0;
 
-            while (inputIndex < encoded.Length)
+            while (inputIndex < inputEnd)
             {
                 var control = unchecked((sbyte)encoded[inputIndex++]);
                 if (control >= 0)
                 {
                     var literalLength = control + 1;
-                    if (inputIndex + literalLength > encoded.Length)
+                    if (literalLength > inputEnd - inputIndex)
                     {
+                        if (allowPadding && control == 0 && inputIndex == inputEnd && outputIndex == expectedLength)
+                        {
+                            break;
+                        }
+
                         throw CreateException("RLE Lossless literal run exceeds segment input.");
                     }
 
-                    if (outputIndex + literalLength > output.Length)
+                    if (literalLength > expectedLength - outputIndex)
                     {
                         throw CreateException("RLE Lossless literal run exceeds segment output.");
                     }
 
-                    Buffer.BlockCopy(encoded, inputIndex, output, outputIndex, literalLength);
-                    inputIndex += literalLength;
+                    if (stride == 1)
+                    {
+                        Buffer.BlockCopy(encoded, inputIndex, output, destinationIndex, literalLength);
+                        inputIndex += literalLength;
+                        destinationIndex += literalLength;
+                    }
+                    else
+                    {
+                        var literalEnd = inputIndex + literalLength;
+                        while (literalEnd - inputIndex >= 4)
+                        {
+                            output[destinationIndex] = encoded[inputIndex];
+                            output[destinationIndex + stride] = encoded[inputIndex + 1];
+                            output[destinationIndex + 2 * stride] = encoded[inputIndex + 2];
+                            output[destinationIndex + 3 * stride] = encoded[inputIndex + 3];
+                            inputIndex += 4;
+                            destinationIndex += 4 * stride;
+                        }
+
+                        while (inputIndex < literalEnd)
+                        {
+                            output[destinationIndex] = encoded[inputIndex++];
+                            destinationIndex += stride;
+                        }
+                    }
+
                     outputIndex += literalLength;
                     continue;
                 }
@@ -52,29 +87,48 @@ namespace FellowOakDicom.PureCodecs.Rle.Internal
                 }
 
                 var repeatLength = 1 - control;
-                if (inputIndex >= encoded.Length)
+                if (inputIndex == inputEnd)
                 {
                     throw CreateException("RLE Lossless repeat run is missing its repeated byte.");
                 }
 
-                if (outputIndex + repeatLength > output.Length)
+                if (repeatLength > expectedLength - outputIndex)
                 {
                     throw CreateException("RLE Lossless repeat run exceeds segment output.");
                 }
 
                 var repeated = encoded[inputIndex++];
-                for (var index = 0; index < repeatLength; index++)
+                if (stride == 1)
                 {
-                    output[outputIndex++] = repeated;
+                    output.AsSpan(destinationIndex, repeatLength).Fill(repeated);
+                    destinationIndex += repeatLength;
                 }
+                else
+                {
+                    var remaining = repeatLength;
+                    for (; remaining >= 4; remaining -= 4)
+                    {
+                        output[destinationIndex] = repeated;
+                        output[destinationIndex + stride] = repeated;
+                        output[destinationIndex + 2 * stride] = repeated;
+                        output[destinationIndex + 3 * stride] = repeated;
+                        destinationIndex += 4 * stride;
+                    }
+
+                    for (; remaining > 0; remaining--)
+                    {
+                        output[destinationIndex] = repeated;
+                        destinationIndex += stride;
+                    }
+                }
+
+                outputIndex += repeatLength;
             }
 
             if (outputIndex != expectedLength)
             {
                 throw CreateException($"RLE Lossless decoded segment length {outputIndex} does not match expected length {expectedLength}.");
             }
-
-            return output;
         }
 
         public static byte[] Encode(byte[] source)
@@ -115,15 +169,20 @@ namespace FellowOakDicom.PureCodecs.Rle.Internal
                 throw new ArgumentException("RLE Lossless destination buffer is shorter than the maximum encoded length.", nameof(destination));
             }
 
-            var literalBuffer = new byte[132];
+            return Encode(source, 0, 1, source.Length, destination, 0, stackalloc byte[132]);
+        }
+
+        public static int Encode(byte[] source, int sourceIndex, int stride, int sourceLength,
+            Span<byte> destination, int destinationIndex, Span<byte> literalBuffer)
+        {
             var literalLength = 0;
             var previous = -1;
             var repeatLength = 0;
-            var outputIndex = 0;
+            var outputIndex = destinationIndex;
 
-            for (var index = 0; index < source.Length; index++)
+            for (var index = 0; index < sourceLength; index++, sourceIndex += stride)
             {
-                var value = source[index];
+                var value = source[sourceIndex];
                 if (value == previous)
                 {
                     repeatLength++;
@@ -176,10 +235,10 @@ namespace FellowOakDicom.PureCodecs.Rle.Internal
                 WriteRepeatRuns(destination, ref outputIndex, (byte)previous, repeatLength);
             }
 
-            return outputIndex;
+            return outputIndex - destinationIndex;
         }
 
-        private static int GetMaximumEncodedLength(int sourceLength)
+        public static int GetMaximumEncodedLength(int sourceLength)
         {
             var literalRunCount = sourceLength / MaximumRunLength;
             if (sourceLength % MaximumRunLength != 0)
@@ -190,17 +249,17 @@ namespace FellowOakDicom.PureCodecs.Rle.Internal
             return checked(sourceLength + literalRunCount);
         }
 
-        private static void FlushOversizedLiterals(byte[] destination, ref int outputIndex, byte[] literalBuffer, ref int literalLength)
+        private static void FlushOversizedLiterals(Span<byte> destination, ref int outputIndex, Span<byte> literalBuffer, ref int literalLength)
         {
             while (literalLength > MaximumRunLength)
             {
                 WriteLiteral(destination, ref outputIndex, literalBuffer, MaximumRunLength);
-                Buffer.BlockCopy(literalBuffer, MaximumRunLength, literalBuffer, 0, literalLength - MaximumRunLength);
+                literalBuffer.Slice(MaximumRunLength, literalLength - MaximumRunLength).CopyTo(literalBuffer);
                 literalLength -= MaximumRunLength;
             }
         }
 
-        private static void WriteRepeatRuns(byte[] destination, ref int outputIndex, byte value, int count)
+        private static void WriteRepeatRuns(Span<byte> destination, ref int outputIndex, byte value, int count)
         {
             while (count > 0)
             {
@@ -211,21 +270,21 @@ namespace FellowOakDicom.PureCodecs.Rle.Internal
             }
         }
 
-        private static void FlushLiterals(byte[] destination, ref int outputIndex, byte[] literalBuffer, ref int literalLength)
+        private static void FlushLiterals(Span<byte> destination, ref int outputIndex, Span<byte> literalBuffer, ref int literalLength)
         {
             while (literalLength > 0)
             {
                 var count = Math.Min(MaximumRunLength, literalLength);
                 WriteLiteral(destination, ref outputIndex, literalBuffer, count);
-                Buffer.BlockCopy(literalBuffer, count, literalBuffer, 0, literalLength - count);
+                literalBuffer.Slice(count, literalLength - count).CopyTo(literalBuffer);
                 literalLength -= count;
             }
         }
 
-        private static void WriteLiteral(byte[] destination, ref int outputIndex, byte[] literalBuffer, int count)
+        private static void WriteLiteral(Span<byte> destination, ref int outputIndex, Span<byte> literalBuffer, int count)
         {
             destination[outputIndex++] = (byte)(count - 1);
-            Buffer.BlockCopy(literalBuffer, 0, destination, outputIndex, count);
+            literalBuffer.Slice(0, count).CopyTo(destination.Slice(outputIndex));
             outputIndex += count;
         }
 

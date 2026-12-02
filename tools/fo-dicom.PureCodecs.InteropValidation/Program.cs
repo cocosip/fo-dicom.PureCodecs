@@ -26,7 +26,9 @@ using NativeRleCodec = FellowOakDicom.Imaging.NativeCodec.DicomRleNativeCodec;
 using NativeTranscoderManager = FellowOakDicom.Imaging.NativeCodec.NativeTranscoderManager;
 using PureJpeg2000Params = FellowOakDicom.PureCodecs.Jpeg2000.DicomJpeg2000Params;
 
-return await InteropValidationProgram.RunAsync(args);
+return args.FirstOrDefault() is "--rle-compare" or "--rle-worker"
+    ? await RleComparison.RunAsync(args)
+    : await InteropValidationProgram.RunAsync(args);
 
 internal static class InteropValidationProgram
 {

@@ -14,6 +14,8 @@
 
   <ItemGroup>
     <Content Include="Fixtures\*.dcm" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\tests\fo-dicom.PureCodecs.Tests\TestSupport\Fixtures\fo-dicom.Codecs\Tests\Acceptance\PM5644-960x540_RLE-Lossless.dcm"
+             Link="ExternalFixtures\rle.dcm" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
