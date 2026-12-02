@@ -12,6 +12,10 @@ The current verification baseline and reproducible test commands are:
 
 - `docs/development/verification-baseline.md`
 
+For codec performance work, follow the
+[codec performance and interoperability workflow](docs/development/codec-performance-validation.md#execution-workflow).
+Start at the first stage without complete acceptance evidence.
+
 Focused design documents:
 
 - `docs/design/codec-entry-design.md`
