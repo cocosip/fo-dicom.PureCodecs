@@ -26,6 +26,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
         public int Height { get; }
 
-        public IReadOnlyList<int> Coefficients { get; }
+        public int[] Coefficients { get; }
     }
 }

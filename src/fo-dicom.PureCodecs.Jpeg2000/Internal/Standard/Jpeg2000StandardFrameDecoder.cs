@@ -434,7 +434,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             irreversibleCoefficients = UnscaleOpenJphIrreversibleCodeBlock(component, cod, qcd, block, decoded.Coefficients, kMax);
 
-            return new int[decoded.Coefficients.Count];
+            return new int[decoded.Coefficients.Length];
         }
 
         private static Jpeg2000ClassicCodeBlock DecodeHighThroughputSegments(Jpeg2000StandardCodeBlock block)

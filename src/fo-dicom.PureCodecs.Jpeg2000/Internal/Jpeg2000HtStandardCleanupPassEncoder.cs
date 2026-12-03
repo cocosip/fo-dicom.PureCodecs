@@ -12,7 +12,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 throw new ArgumentNullException(nameof(block));
             }
 
-            if (block.Width <= 0 || block.Height <= 0)
+            return Encode(block.Coefficients, block.Width, block.Height, missingMostSignificantBits);
+        }
+
+        public static byte[] Encode(int[] coefficients, int width, int height, int missingMostSignificantBits)
+        {
+            if (coefficients == null)
+            {
+                throw new ArgumentNullException(nameof(coefficients));
+            }
+
+            if (width <= 0 || height <= 0)
             {
                 throw Jpeg2000Binary.CreateException("HTJ2K cleanup pass dimensions are invalid.");
             }
@@ -27,10 +37,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             var vlc = new ReverseVlcWriter();
             var ms = new MagSgnWriter();
 
-            var eValues = new int[((block.Width + 1) / 2) + 2];
-            var contextValues = new int[((block.Width + 1) / 2) + 2];
-            EncodeInitialQuadRow(block, bitPlane, eValues, contextValues, mel, vlc, ms);
-            EncodeNonInitialQuadRows(block, bitPlane, eValues, contextValues, mel, vlc, ms);
+            var eValues = new int[((width + 1) / 2) + 2];
+            var contextValues = new int[((width + 1) / 2) + 2];
+            EncodeInitialQuadRow(coefficients, width, height, bitPlane, eValues, contextValues, mel, vlc, ms);
+            EncodeNonInitialQuadRows(coefficients, width, height, bitPlane, eValues, contextValues, mel, vlc, ms);
 
             mel.TerminateWith(vlc);
             ms.Terminate();
@@ -38,7 +48,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         }
 
         private static void EncodeInitialQuadRow(
-            Jpeg2000ClassicCodeBlock block,
+            int[] coefficients,
+            int width,
+            int height,
             int bitPlane,
             int[] eValues,
             int[] contextValues,
@@ -47,9 +59,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             MagSgnWriter ms)
         {
             var context = 0;
-            for (var x = 0; x < block.Width; x += 4)
+            for (var x = 0; x < width; x += 4)
             {
-                var first = ReadQuad(block, x, 0, bitPlane);
+                var first = ReadQuad(coefficients, width, height, x, 0, bitPlane);
                 var tuple0 = LookupVlc(initial: true, context, first.Rho, first.Eps);
                 vlc.Encode(tuple0.Codeword, tuple0.CodewordLength);
                 if (context == 0)
@@ -63,10 +75,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
                 var uQ1 = 0;
                 QuadInfo second = default;
-                if (x + 2 < block.Width)
+                if (x + 2 < width)
                 {
                     var context1 = (first.Rho >> 1) | (first.Rho & 1);
-                    second = ReadQuad(block, x + 2, 0, bitPlane);
+                    second = ReadQuad(coefficients, width, height, x + 2, 0, bitPlane);
                     var tuple1 = LookupVlc(initial: true, context1, second.Rho, second.Eps);
                     vlc.Encode(tuple1.Codeword, tuple1.CodewordLength);
                     if (context1 == 0)
@@ -94,7 +106,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         }
 
         private static void EncodeNonInitialQuadRows(
-            Jpeg2000ClassicCodeBlock block,
+            int[] coefficients,
+            int width,
+            int height,
             int bitPlane,
             int[] eValues,
             int[] contextValues,
@@ -102,7 +116,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             ReverseVlcWriter vlc,
             MagSgnWriter ms)
         {
-            for (var y = 2; y < block.Height; y += 2)
+            for (var y = 2; y < height; y += 2)
             {
                 var eIndex = 0;
                 var maxE = Math.Max(eValues[0], eValues[1]) - 1;
@@ -111,9 +125,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 var context0 = contextValues[0] + (contextValues[1] << 2);
                 contextValues[0] = 0;
 
-                for (var x = 0; x < block.Width; x += 4)
+                for (var x = 0; x < width; x += 4)
                 {
-                    var first = ReadQuad(block, x, y, bitPlane);
+                    var first = ReadQuad(coefficients, width, height, x, y, bitPlane);
                     var kappa0 = (first.Rho & (first.Rho - 1)) != 0 ? Math.Max(1, maxE) : 1;
                     first = first.WithNonInitialU(Math.Max(first.EMax, kappa0), kappa0);
                     var uQ0 = first.U - kappa0;
@@ -136,9 +150,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
                     var uQ1 = 0;
                     QuadInfo second = default;
-                    if (x + 2 < block.Width)
+                    if (x + 2 < width)
                     {
-                        second = ReadQuad(block, x + 2, y, bitPlane);
+                        second = ReadQuad(coefficients, width, height, x + 2, y, bitPlane);
                         var kappa1 = (second.Rho & (second.Rho - 1)) != 0 ? Math.Max(1, maxE) : 1;
                         context1 |= ((first.Rho & 4) >> 1) | ((first.Rho & 8) >> 2);
                         second = second.WithNonInitialU(Math.Max(second.EMax, kappa1), kappa1);
@@ -175,7 +189,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             contextValues[index + 1] = (quad.Rho & 8) >> 3;
         }
 
-        private static QuadInfo ReadQuad(Jpeg2000ClassicCodeBlock block, int x, int y, int bitPlane)
+        private static QuadInfo ReadQuad(int[] coefficients, int width, int height, int x, int y, int bitPlane)
         {
             var rho = 0;
             var e0 = 0;
@@ -186,22 +200,22 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             var s1 = 0u;
             var s2 = 0u;
             var s3 = 0u;
-            if (ReadSample(block, x, y, bitPlane, out e0, out s0))
+            if (ReadSample(coefficients, width, height, x, y, bitPlane, out e0, out s0))
             {
                 rho |= 1;
             }
 
-            if (ReadSample(block, x, y + 1, bitPlane, out e1, out s1))
+            if (ReadSample(coefficients, width, height, x, y + 1, bitPlane, out e1, out s1))
             {
                 rho |= 2;
             }
 
-            if (ReadSample(block, x + 1, y, bitPlane, out e2, out s2))
+            if (ReadSample(coefficients, width, height, x + 1, y, bitPlane, out e2, out s2))
             {
                 rho |= 4;
             }
 
-            if (ReadSample(block, x + 1, y + 1, bitPlane, out e3, out s3))
+            if (ReadSample(coefficients, width, height, x + 1, y + 1, bitPlane, out e3, out s3))
             {
                 rho |= 8;
             }
@@ -211,7 +225,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         }
 
         private static bool ReadSample(
-            Jpeg2000ClassicCodeBlock block,
+            int[] coefficients,
+            int width,
+            int height,
             int x,
             int y,
             int bitPlane,
@@ -220,12 +236,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         {
             e = 0;
             s = 0;
-            if (x >= block.Width || y >= block.Height)
+            if (x >= width || y >= height)
             {
                 return false;
             }
 
-            var sample = unchecked((uint)block.Coefficients[y * block.Width + x]);
+            var sample = unchecked((uint)coefficients[(y * width) + x]);
             var val = (sample + sample) >> bitPlane;
             val &= ~1u;
             if (val == 0)

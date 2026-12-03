@@ -406,9 +406,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         band.Orientation);
                     var missingMostSignificantBits = kMax - 1;
                     var shift = 31 - kMax;
+                    var scaled = AllocateBlockBuffer(band.CodeBlocks);
                     foreach (var block in band.CodeBlocks)
                     {
-                        var scaled = new int[block.Width * block.Height];
                         var anyNonZero = false;
                         for (var y = 0; y < block.Height; y++)
                         {
@@ -428,9 +428,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         }
 
                         var data = anyNonZero
-                            ? Jpeg2000HtCodeBlockEncoder.EncodeStandardCleanupPass(
-                                new Jpeg2000ClassicCodeBlock(block.Width, block.Height, scaled),
-                                missingMostSignificantBits)
+                            ? Jpeg2000HtStandardCleanupPassEncoder.Encode(scaled, block.Width, block.Height, missingMostSignificantBits)
                             : Array.Empty<byte>();
                         blocks.Add(new Jpeg2000EncodedBlock(
                             block.LocalX,
@@ -450,6 +448,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
 
             return blocks;
+        }
+
+        private static int[] AllocateBlockBuffer(List<Jpeg2000StandardCodeBlock> codeBlocks)
+        {
+            var size = 1;
+            foreach (var block in codeBlocks)
+            {
+                var area = block.Width * block.Height;
+                if (area > size)
+                {
+                    size = area;
+                }
+            }
+
+            return new int[size];
         }
 
         private static List<List<Jpeg2000EncodedBlock>> BuildHtIrreversibleCodeBlocksByResolution(double[] coefficients, int width, int height, int precision, int decompositionLevels, ushort[] encodedSteps)
@@ -479,9 +492,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     var deltaInv = delta > 0 ? 1.0 / delta : 1.0;
                     var missingMostSignificantBits = Math.Max(0, kMax - 1);
                     var threshold = 1u << (30 - missingMostSignificantBits);
+                    var scaled = AllocateBlockBuffer(band.CodeBlocks);
                     foreach (var block in band.CodeBlocks)
                     {
-                        var scaled = new int[block.Width * block.Height];
                         var anySignificant = false;
                         for (var y = 0; y < block.Height; y++)
                         {
@@ -499,9 +512,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         }
 
                         var data = anySignificant
-                            ? Jpeg2000HtCodeBlockEncoder.EncodeStandardCleanupPass(
-                                new Jpeg2000ClassicCodeBlock(block.Width, block.Height, scaled),
-                                missingMostSignificantBits)
+                            ? Jpeg2000HtStandardCleanupPassEncoder.Encode(scaled, block.Width, block.Height, missingMostSignificantBits)
                             : Array.Empty<byte>();
                         blocks.Add(new Jpeg2000EncodedBlock(
                             block.LocalX,

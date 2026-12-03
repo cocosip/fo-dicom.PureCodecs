@@ -508,6 +508,16 @@ cleanup, matching the 25 ms total across 25 blocks. The remaining time is the
 data-dependent per-sample work, whose branches a compiler cannot predict and
 whose array accesses carry managed bounds checks.
 
+The HTJ2K encoder splits differently, measured on the 288 by 288 case: the
+wavelet takes 1.7 ms, packet assembly 0.09 ms, and the code-block stage 7.7 ms.
+Preparing a block is now a single fused pass that scales, sign packs, and tests
+significance while writing a buffer that is reused for every block in the band,
+and the quad reader keeps its four magnitudes in inline fields instead of two
+fresh arrays per quad. That cut the RPCL encode case from 27.6 ms to 18.4 ms
+with byte-identical output, and a code-block now encodes in about 7 ns per
+coefficient. Wall-clock encode readings on this machine swing by +-10 percent
+between runs, so smaller changes cannot be attributed reliably.
+
 Reproducing the HTJ2K rows exposed two defects that predate this work. The
 encoder emitted an odd-length Pixel Data fragment whenever the codestream was
 odd, which DICOM forbids and which stopped validation before any timing ran;

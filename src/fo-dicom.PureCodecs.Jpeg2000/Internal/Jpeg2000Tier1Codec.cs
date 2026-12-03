@@ -51,7 +51,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             var writer = new Jpeg2000BitWriter();
             writer.WriteBits((uint)block.Width, 16);
             writer.WriteBits((uint)block.Height, 16);
-            writer.WriteBits((uint)block.Coefficients.Count, 32);
+            writer.WriteBits((uint)block.Coefficients.Length, 32);
 
             foreach (var coefficient in block.Coefficients)
             {
