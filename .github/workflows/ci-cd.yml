@@ -143,10 +143,17 @@ jobs:
             Process14_sv1_round_trip_covers_8_and_16_bit_data_for_integration_matrix
           )
 
+          args=()
           for method in "${methods[@]}"; do
-            code=0
-            dotnet test "$SOLUTION_PATH" --configuration "$CONFIGURATION" --no-build --verbosity minimal -- --filter-method "*.JpegDicomIntegrationTests.$method" || code=$?
-            echo "DIAG|$method|exit=$code"
+            args+=(--filter-method "*.JpegDicomIntegrationTests.$method")
+            codes=()
+            for _ in 1 2; do
+              code=0
+              dotnet test "$SOLUTION_PATH" --configuration "$CONFIGURATION" --no-build --verbosity minimal -- "${args[@]}" || code=$?
+              codes+=("$code")
+            done
+            joined=$(IFS=,; echo "${codes[*]}")
+            echo "DIAG|prefix|$method|exits=$joined"
           done
 
       - name: Test
