@@ -106,14 +106,17 @@ jobs:
       # size). Those tests already run isolated from the parallel pure-codec
       # tests; no assertion or row failure is ever retried. Drop the retry once
       # the reference native libraries stop corrupting memory.
+      #
+      # The runner starts bash with -e, so `dotnet test` has to be guarded with
+      # `|| code=$?`; otherwise the first abort ends the step before the retry.
       - name: Test
         shell: bash
         run: |
           set -uo pipefail
 
           for _ in 1 2; do
-            dotnet test "$SOLUTION_PATH" --configuration "$CONFIGURATION" --no-build --verbosity minimal
-            code=$?
+            code=0
+            dotnet test "$SOLUTION_PATH" --configuration "$CONFIGURATION" --no-build --verbosity minimal || code=$?
             if [[ "$code" -eq 0 ]]; then
               exit 0
             fi
