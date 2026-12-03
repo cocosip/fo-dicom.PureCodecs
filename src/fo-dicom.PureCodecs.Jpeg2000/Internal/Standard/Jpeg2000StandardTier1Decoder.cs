@@ -35,10 +35,16 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private readonly int[] _data;
         private readonly uint[] _flags;
         private readonly int _orientation;
+        private readonly int _generatorOrientation;
         private readonly byte _codeBlockStyle;
         private static readonly byte[] ZeroCodingContexts = BuildZeroCodingContexts();
-        private static readonly byte[] SignCodingContexts = BuildSignCodingContexts();
-        private static readonly byte[] SignPredictions = BuildSignPredictions();
+        private static readonly int[] SignCodingTables = BuildSignCodingTables();
+        /// <summary>
+        /// Amount of significant samples per four-row stripe, so passes can skip stripes that
+        /// cannot code anything while producing the identical code-block coefficients.
+        /// </summary>
+        private readonly int[] _stripeSignificant;
+        private readonly int[] _stripeNeighborSignificant;
         private Jpeg2000StandardMqDecoder? _mq;
         private Jpeg2000RawBitReader? _raw;
         private int _bitPlane;
@@ -49,9 +55,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             _height = height;
             _stride = width + 2;
             _orientation = orientation;
+            _generatorOrientation = orientation == 1 ? 2 : orientation == 2 ? 1 : orientation;
             _codeBlockStyle = codeBlockStyle;
             _data = new int[(width + 2) * (height + 2)];
             _flags = new uint[(width + 2) * (height + 2)];
+            _stripeSignificant = new int[(height + 3) / 4];
+            _stripeNeighborSignificant = new int[(height + 3) / 4];
         }
 
         public int[] Decode(byte[] bytes, int passCount, int bitPlaneCount)
@@ -260,22 +269,34 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private void DecodeSignificancePropagation(bool raw)
         {
-            for (var stripe = 0; stripe < _height; stripe += 4)
+            var flagsArray = _flags;
+            var stride = _stride;
+            var width = _width;
+            var height = _height;
+            var active = _stripeNeighborSignificant;
+            for (var stripe = 0; stripe < height; stripe += 4)
             {
-                for (var x = 0; x < _width; x++)
+                if (active[stripe >> 2] == 0)
                 {
-                    for (var dy = 0; dy < 4 && stripe + dy < _height; dy++)
+                    continue;
+                }
+
+                var rows = height - stripe < 4 ? height - stripe : 4;
+                var baseIndex = ((stripe + 1) * stride) + 1;
+                for (var x = 0; x < width; x++)
+                {
+                    var index = baseIndex + x;
+                    for (var dy = 0; dy < rows; dy++, index += stride)
                     {
                         var y = stripe + dy;
-                        var index = ToIndex(x, y);
-                        var flags = _flags[index];
+                        var flags = flagsArray[index];
                         if ((flags & Significant) != 0 || (flags & SigNeighbors) == 0)
                         {
                             continue;
                         }
 
                         var bit = DecodeBit(GetZeroCodingContext(flags), raw);
-                        _flags[index] |= Visited;
+                        flagsArray[index] |= Visited;
                         if (bit != 0)
                         {
                             SetSignificant(x, y, index, raw);
@@ -287,15 +308,27 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private void DecodeMagnitudeRefinement(bool raw)
         {
-            for (var stripe = 0; stripe < _height; stripe += 4)
+            var flagsArray = _flags;
+            var data = _data;
+            var stride = _stride;
+            var width = _width;
+            var height = _height;
+            var significant = _stripeSignificant;
+            for (var stripe = 0; stripe < height; stripe += 4)
             {
-                for (var x = 0; x < _width; x++)
+                if (significant[stripe >> 2] == 0)
                 {
-                    for (var dy = 0; dy < 4 && stripe + dy < _height; dy++)
+                    continue;
+                }
+
+                var rows = height - stripe < 4 ? height - stripe : 4;
+                var baseIndex = ((stripe + 1) * stride) + 1;
+                for (var x = 0; x < width; x++)
+                {
+                    var index = baseIndex + x;
+                    for (var dy = 0; dy < rows; dy++, index += stride)
                     {
-                        var y = stripe + dy;
-                        var index = ToIndex(x, y);
-                        var flags = _flags[index];
+                        var flags = flagsArray[index];
                         if ((flags & Significant) == 0 || (flags & Visited) != 0)
                         {
                             continue;
@@ -303,16 +336,16 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
                         var bit = DecodeBit(GetMagnitudeContext(flags), raw);
                         var value = HalfStep();
-                        if (_data[index] < 0)
+                        if (data[index] < 0)
                         {
-                            _data[index] += bit != 0 ? -value : value;
+                            data[index] += bit != 0 ? -value : value;
                         }
                         else
                         {
-                            _data[index] += bit != 0 ? value : -value;
+                            data[index] += bit != 0 ? value : -value;
                         }
 
-                        _flags[index] |= Refined;
+                        flagsArray[index] |= Refined;
                     }
                 }
             }
@@ -320,16 +353,32 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private void DecodeCleanup()
         {
-            for (var stripe = 0; stripe < _height; stripe += 4)
+            var flagsArray = _flags;
+            var stride = _stride;
+            var width = _width;
+            var height = _height;
+            var significantStripes = _stripeSignificant;
+            var mq = Mq;
+            for (var stripe = 0; stripe < height; stripe += 4)
             {
-                for (var x = 0; x < _width; x++)
+                var stripeRows = height - stripe < 4 ? height - stripe : 4;
+                if (significantStripes[stripe >> 2] >= stripeRows * width)
                 {
-                    var canRunLength = stripe + 3 < _height;
+                    continue;
+                }
+
+                var canRunLengthStripe = stripe + 3 < height;
+                var baseIndex = ((stripe + 1) * stride) + 1;
+                for (var x = 0; x < width; x++)
+                {
+                    var columnIndex = baseIndex + x;
+                    var canRunLength = canRunLengthStripe;
                     if (canRunLength)
                     {
-                        for (var dy = 0; dy < 4; dy++)
+                        var index = columnIndex;
+                        for (var dy = 0; dy < 4; dy++, index += stride)
                         {
-                            var flags = _flags[ToIndex(x, stripe + dy)];
+                            var flags = flagsArray[index];
                             if ((flags & (Visited | Significant | SigNeighbors)) != 0)
                             {
                                 canRunLength = false;
@@ -338,7 +387,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         }
                     }
 
-                    if (canRunLength && Mq.Decode(ContextRunLength) == 0)
+                    if (canRunLength && mq.Decode(ContextRunLength) == 0)
                     {
                         continue;
                     }
@@ -346,10 +395,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     var runLength = -1;
                     if (canRunLength)
                     {
-                        runLength = (Mq.Decode(ContextUniform) << 1) | Mq.Decode(ContextUniform);
+                        runLength = (mq.Decode(ContextUniform) << 1) | mq.Decode(ContextUniform);
                     }
 
-                    for (var dy = 0; dy < 4 && stripe + dy < _height; dy++)
+                    var sampleIndex = columnIndex;
+                    for (var dy = 0; dy < stripeRows; dy++, sampleIndex += stride)
                     {
                         if (canRunLength && dy < runLength)
                         {
@@ -357,23 +407,22 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         }
 
                         var y = stripe + dy;
-                        var index = ToIndex(x, y);
-                        var flags = _flags[index];
+                        var flags = flagsArray[sampleIndex];
                         if ((flags & Visited) != 0 || (flags & Significant) != 0)
                         {
-                            _flags[index] &= ~Visited;
+                            flagsArray[sampleIndex] &= ~Visited;
                             continue;
                         }
 
                         var significant = canRunLength && dy == runLength
                             ? 1
-                            : Mq.Decode(GetZeroCodingContext(flags));
+                            : mq.Decode(GetZeroCodingContext(flags));
                         if (significant != 0)
                         {
-                            SetSignificant(x, y, index, raw: false);
+                            SetSignificant(x, y, sampleIndex, raw: false);
                         }
 
-                        _flags[index] &= ~Visited;
+                        flagsArray[sampleIndex] &= ~Visited;
                     }
                 }
             }
@@ -381,7 +430,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private void SetSignificant(int x, int y, int index, bool raw)
         {
-            var sign = raw ? Raw.ReadBit() : Mq.Decode(GetSignContext(_flags[index])) ^ GetSignPrediction(_flags[index]);
+            var entry = SignCodingTables[(int)(((_flags[index] >> 4) & 0x0F) | ((_flags[index] >> 9) & 0xF0))];
+            var sign = raw ? Raw.ReadBit() : Mq.Decode(entry & 0xFF) ^ (entry >> 8);
             var value = OnePlusHalfStep();
             if (sign != 0)
             {
@@ -391,6 +441,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             _data[index] = value;
             _flags[index] |= Significant;
+            var stripe = y >> 2;
+            _stripeSignificant[stripe]++;
+            _stripeNeighborSignificant[stripe] = 1;
+            if (stripe > 0)
+            {
+                _stripeNeighborSignificant[stripe - 1] = 1;
+            }
+
+            if (stripe + 1 < _stripeNeighborSignificant.Length)
+            {
+                _stripeNeighborSignificant[stripe + 1] = 1;
+            }
+
             UpdateNeighbors(x, y, index);
         }
 
@@ -401,9 +464,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private int GetZeroCodingContext(uint flags)
         {
-            var lookup = ZeroCodingLookup(flags);
-            var generatorOrientation = _orientation == 1 ? 2 : _orientation == 2 ? 1 : _orientation;
-            return ZeroCodingContexts[(generatorOrientation << 9) | lookup];
+            return ZeroCodingContexts[(_generatorOrientation << 8) | ((int)(flags >> 4) & 0xFF)];
         }
 
         private static int GetMagnitudeContext(uint flags)
@@ -414,16 +475,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
 
             return (flags & SigNeighbors) != 0 ? ContextMagnitudeRefinementStart + 1 : ContextMagnitudeRefinementStart;
-        }
-
-        private static int GetSignContext(uint flags)
-        {
-            return SignCodingContexts[SignCodingLookup(flags)];
-        }
-
-        private static int GetSignPrediction(uint flags)
-        {
-            return SignPredictions[SignCodingLookup(flags)];
         }
 
         private static int InitZeroCodingContext(int f, int orient)
@@ -492,17 +543,20 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return ContextZeroCodingStart + n;
         }
 
-        private static int ZeroCodingLookup(uint flags)
+        /// <summary>
+        /// Spreads the eight neighbour-significance flag bits into the table lookup layout.
+        /// </summary>
+        private static int ZeroCodingLookup(int source)
         {
             var value = 0;
-            if ((flags & SigNW) != 0) value |= 1 << 0;
-            if ((flags & SigN) != 0) value |= 1 << 1;
-            if ((flags & SigNE) != 0) value |= 1 << 2;
-            if ((flags & SigW) != 0) value |= 1 << 3;
-            if ((flags & SigE) != 0) value |= 1 << 5;
-            if ((flags & SigSW) != 0) value |= 1 << 6;
-            if ((flags & SigS) != 0) value |= 1 << 7;
-            if ((flags & SigSE) != 0) value |= 1 << 8;
+            if ((source & 0x10) != 0) value |= 1 << 0;
+            if ((source & 0x01) != 0) value |= 1 << 1;
+            if ((source & 0x20) != 0) value |= 1 << 2;
+            if ((source & 0x04) != 0) value |= 1 << 3;
+            if ((source & 0x08) != 0) value |= 1 << 5;
+            if ((source & 0x40) != 0) value |= 1 << 6;
+            if ((source & 0x02) != 0) value |= 1 << 7;
+            if ((source & 0x80) != 0) value |= 1 << 8;
             return value;
         }
 
@@ -564,35 +618,39 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private static byte[] BuildZeroCodingContexts()
         {
-            var values = new byte[2048];
+            var values = new byte[1024];
             for (var generatorOrientation = 0; generatorOrientation < 4; generatorOrientation++)
             {
-                for (var lookup = 0; lookup < 512; lookup++)
+                for (var source = 0; source < 256; source++)
                 {
-                    values[(generatorOrientation << 9) | lookup] = (byte)InitZeroCodingContext(lookup, generatorOrientation);
+                    values[(generatorOrientation << 8) | source] =
+                        (byte)InitZeroCodingContext(ZeroCodingLookup(source), generatorOrientation);
                 }
             }
 
             return values;
         }
 
-        private static byte[] BuildSignCodingContexts()
+        /// <summary>
+        /// Packs the sign context in the low byte and the sign prediction in the high byte for
+        /// every combination of the four cardinal significance and sign flags.
+        /// </summary>
+        private static int[] BuildSignCodingTables()
         {
-            var values = new byte[256];
-            for (var lookup = 0; lookup < values.Length; lookup++)
+            var values = new int[256];
+            for (var source = 0; source < values.Length; source++)
             {
-                values[lookup] = (byte)InitSignCodingContext(lookup);
-            }
-
-            return values;
-        }
-
-        private static byte[] BuildSignPredictions()
-        {
-            var values = new byte[256];
-            for (var lookup = 0; lookup < values.Length; lookup++)
-            {
-                values[lookup] = (byte)InitSignPrediction(lookup);
+                var flags = 0u;
+                if ((source & 0x01) != 0) flags |= SigN;
+                if ((source & 0x02) != 0) flags |= SigS;
+                if ((source & 0x04) != 0) flags |= SigW;
+                if ((source & 0x08) != 0) flags |= SigE;
+                if ((source & 0x10) != 0) flags |= SignN;
+                if ((source & 0x20) != 0) flags |= SignS;
+                if ((source & 0x40) != 0) flags |= SignW;
+                if ((source & 0x80) != 0) flags |= SignE;
+                var lookup = SignCodingLookup(flags);
+                values[source] = InitSignCodingContext(lookup) | (InitSignPrediction(lookup) << 8);
             }
 
             return values;
@@ -671,16 +729,16 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var negative = (_flags[index] & Sign) != 0;
             if (!IsVerticallyCausalStripeBoundary(y))
             {
-                Mark(ToIndex(x, y - 1), SigS, negative ? SignS : 0);
-                _flags[ToIndex(x - 1, y - 1)] |= SigSE;
-                _flags[ToIndex(x + 1, y - 1)] |= SigSW;
+                Mark(index - _stride, SigS, negative ? SignS : 0);
+                _flags[index - _stride - 1] |= SigSE;
+                _flags[index - _stride + 1] |= SigSW;
             }
 
-            Mark(ToIndex(x, y + 1), SigN, negative ? SignN : 0);
-            Mark(ToIndex(x - 1, y), SigE, negative ? SignE : 0);
-            Mark(ToIndex(x + 1, y), SigW, negative ? SignW : 0);
-            _flags[ToIndex(x - 1, y + 1)] |= SigNE;
-            _flags[ToIndex(x + 1, y + 1)] |= SigNW;
+            Mark(index + _stride, SigN, negative ? SignN : 0);
+            Mark(index - 1, SigE, negative ? SignE : 0);
+            Mark(index + 1, SigW, negative ? SignW : 0);
+            _flags[index + _stride - 1] |= SigNE;
+            _flags[index + _stride + 1] |= SigNW;
         }
 
         private bool IsVerticallyCausalStripeBoundary(int y)
