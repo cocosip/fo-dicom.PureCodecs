@@ -341,8 +341,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             if (cod.Transformation == 1)
             {
-                var samples = new int[component.Coefficients.Length];
-                Buffer.BlockCopy(component.Coefficients, 0, samples, 0, samples.Length * sizeof(int));
+                var samples = component.Coefficients;
                 if (IsHighThroughput(cod))
                 {
                     Jpeg2000StandardWavelet.Inverse53HighThroughput(samples, component.Width, component.Height, component.Levels, component.X0, component.Y0);
