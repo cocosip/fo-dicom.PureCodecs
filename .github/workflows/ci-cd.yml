@@ -114,10 +114,39 @@ jobs:
         run: |
           set -uo pipefail
 
-          for class in JpegDicomIntegrationTests JpegNativeFrameAlignmentTests JpegSequentialDctCodecTests JpegDctCodecRoundTripTests JpegLosslessCodecRoundTripTests JpegLsCodecRoundTripTests JpegLsColorTransformTests JpegLsRestartCodecTests Jpeg2000ClassicCodecRoundTripTests Jpeg2000DicomIntegrationTests RleCodecRoundTripTests NativeCodecsWorkerTests Jpeg2000HtNativeCompatibilityTests; do
+          methods=(
+            Default_jpeg_parameters_match_fo_dicom_color_conversion_default
+            Process1_maps_core_422_sample_factor_to_jpeg_sampling_factors
+            Process1_smoothing_changes_codestream_and_zero_preserves_default
+            Pure_process2_4_rejects_unsafe_smoothing_before_emitting_a_frame
+            Process2_4_smoothing_changes_output_and_cross_decodes_in_both_directions
+            Ybr_full_to_rgb_conversion_maps_samples
+            Ybr_full_to_rgb_preserves_rounding_and_clamping
+            Rgb_to_ybr_full_uses_native_fixed_point_rounding
+            Ybr_full_422_to_rgb_conversion_expands_shared_chroma
+            Planar_rgb_to_interleaved_conversion_reorders_samples
+            Process1_decode_converts_ybr_full_to_rgb_when_requested
+            Process1_encode_accepts_rgb_planar_by_normalizing_to_interleaved
+            Process1_encode_converts_rgb_to_ybr_full_422_with_native_jpeg_sampling
+            Process1_encodes_raw_ybr_full_422_for_native_decode
+            Process1_rgb_encode_then_decode_is_not_less_accurate_than_native_default
+            Process1_normalizes_8_bit_samples_from_16_bit_dicom_containers
+            Process2_4_12_bit_rgb_sf444_interoperates_in_both_directions
+            Process2_4_12_bit_planar_rgb_is_normalized_before_native_decode
+            Process2_4_decodes_16_bit_dqt_identically_with_native
+            Process2_4_rejects_invalid_16_bit_dqt_payloads
+            Process1_decodes_native_ybr_full_422_fixture_within_measured_native_tolerance
+            Process1_decodes_native_narrow_ybr_full_422_within_measured_native_tolerance
+            Process1_reencodes_native_ybr_full_422_fixture_for_native_decode_within_measured_tolerance
+            Process1_rejects_unsupported_photometric_interpretation
+            Process14_round_trip_covers_8_and_16_bit_data_for_integration_matrix
+            Process14_sv1_round_trip_covers_8_and_16_bit_data_for_integration_matrix
+          )
+
+          for method in "${methods[@]}"; do
             code=0
-            dotnet test "$SOLUTION_PATH" --configuration "$CONFIGURATION" --no-build --verbosity minimal -- --filter-class "*.$class" || code=$?
-            echo "DIAG|$class|exit=$code"
+            dotnet test "$SOLUTION_PATH" --configuration "$CONFIGURATION" --no-build --verbosity minimal -- --filter-method "*.JpegDicomIntegrationTests.$method" || code=$?
+            echo "DIAG|$method|exit=$code"
           done
 
       - name: Test
