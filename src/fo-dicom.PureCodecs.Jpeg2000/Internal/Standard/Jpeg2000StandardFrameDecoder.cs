@@ -416,10 +416,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 throw Jpeg2000Binary.CreateException("HTJ2K pure decoder currently supports up to three HT coding passes.");
             }
 
-            Jpeg2000ClassicCodeBlock decoded;
+            int[] coefficients;
             try
             {
-                decoded = DecodeHighThroughputSegments(block);
+                coefficients = DecodeHighThroughputCoefficients(block);
             }
             catch (FellowOakDicom.Imaging.Codec.DicomCodecException ex)
             {
@@ -429,19 +429,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var kMax = EstimateHighThroughputBandKmax(component, cod, qcd, block);
             if (reversible)
             {
-                return UnscaleOpenJphReversibleCodeBlock(decoded.Coefficients, kMax);
+                return UnscaleOpenJphReversibleCodeBlock(coefficients, kMax);
             }
 
-            irreversibleCoefficients = UnscaleOpenJphIrreversibleCodeBlock(component, cod, qcd, block, decoded.Coefficients, kMax);
+            irreversibleCoefficients = UnscaleOpenJphIrreversibleCodeBlock(component, cod, qcd, block, coefficients, kMax);
 
-            return new int[decoded.Coefficients.Length];
+            return new int[coefficients.Length];
         }
 
-        private static Jpeg2000ClassicCodeBlock DecodeHighThroughputSegments(Jpeg2000StandardCodeBlock block)
+        private static int[] DecodeHighThroughputCoefficients(Jpeg2000StandardCodeBlock block)
         {
             if (block.Segments.Count == 0)
             {
-                return Jpeg2000HtCodeBlockDecoder.DecodeStandardCleanupPass(
+                return Jpeg2000HtCodeBlockDecoder.DecodeStandardCleanupPassCoefficients(
                     block.Data,
                     block.Width,
                     block.Height,
@@ -451,7 +451,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var cleanup = block.Segments[0].Data;
             if (block.TotalPasses <= 1)
             {
-                return Jpeg2000HtCodeBlockDecoder.DecodeStandardCleanupPass(
+                return Jpeg2000HtCodeBlockDecoder.DecodeStandardCleanupPassCoefficients(
                     cleanup,
                     block.Width,
                     block.Height,
@@ -473,7 +473,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 offset += data.Length;
             }
 
-            return Jpeg2000HtStandardCleanupPassDecoder.Decode(
+            return Jpeg2000HtStandardCleanupPassDecoder.DecodeCoefficients(
                 cleanup,
                 refinement,
                 block.TotalPasses,
@@ -527,18 +527,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return EstimateBandBitPlaneDepth(component, cod, qcd, block);
         }
 
-        private static int[] UnscaleOpenJphReversibleCodeBlock(IReadOnlyList<int> coefficients, int kMax)
+        private static int[] UnscaleOpenJphReversibleCodeBlock(int[] coefficients, int kMax)
         {
             var shift = 31 - kMax;
-            var unscaled = new int[coefficients.Count];
-            for (var i = 0; i < coefficients.Count; i++)
+            for (var i = 0; i < coefficients.Length; i++)
             {
                 var value = unchecked((uint)coefficients[i]);
                 var magnitude = (int)((value & 0x7FFFFFFFu) >> shift);
-                unscaled[i] = (value & 0x80000000u) != 0 ? -magnitude : magnitude;
+                coefficients[i] = (value & 0x80000000u) != 0 ? -magnitude : magnitude;
             }
 
-            return unscaled;
+            return coefficients;
         }
 
         private static double[] UnscaleOpenJphIrreversibleCodeBlock(

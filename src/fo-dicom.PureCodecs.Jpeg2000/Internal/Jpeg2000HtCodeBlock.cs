@@ -196,5 +196,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         {
             return Jpeg2000HtStandardCleanupPassDecoder.Decode(cleanupPass, width, height, missingMostSignificantBits);
         }
+
+        public static int[] DecodeStandardCleanupPassCoefficients(byte[] cleanupPass, int width, int height, int missingMostSignificantBits)
+        {
+            return Jpeg2000HtStandardCleanupPassDecoder.DecodeCoefficients(cleanupPass, Array.Empty<byte>(), passCount: 1, width, height, missingMostSignificantBits);
+        }
+
+        public static int[] DecodeStandardCleanupPassCoefficients(byte[] cleanupPass, byte[] refinementPasses, int passCount, int width, int height, int missingMostSignificantBits)
+        {
+            return Jpeg2000HtStandardCleanupPassDecoder.DecodeCoefficients(cleanupPass, refinementPasses, passCount, width, height, missingMostSignificantBits);
+        }
     }
 }

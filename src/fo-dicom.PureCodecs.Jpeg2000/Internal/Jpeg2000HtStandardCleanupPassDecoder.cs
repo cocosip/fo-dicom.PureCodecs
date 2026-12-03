@@ -11,6 +11,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
         public static Jpeg2000ClassicCodeBlock Decode(byte[] cleanupPass, byte[] refinementPasses, int passCount, int width, int height, int missingMostSignificantBits)
         {
+            return new Jpeg2000ClassicCodeBlock(
+                width,
+                height,
+                DecodeCoefficients(cleanupPass, refinementPasses, passCount, width, height, missingMostSignificantBits));
+        }
+
+        public static int[] DecodeCoefficients(byte[] cleanupPass, byte[] refinementPasses, int passCount, int width, int height, int missingMostSignificantBits)
+        {
             if (cleanupPass == null)
             {
                 throw new ArgumentNullException(nameof(cleanupPass));
@@ -59,7 +67,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 DecodeRefinementPasses(cleanupPass, refinementPasses, passCount, coefficients, width, height, p, sstr, scratch);
             }
 
-            return new Jpeg2000ClassicCodeBlock(width, height, coefficients);
+            return coefficients;
         }
 
         private static void DecodeRefinementPasses(
@@ -645,7 +653,31 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
 
             var count = 0;
-            for (var bit = 31; bit >= 0 && ((value >> bit) & 1u) == 0; bit--)
+            if ((value & 0xFFFF0000u) == 0)
+            {
+                count += 16;
+                value <<= 16;
+            }
+
+            if ((value & 0xFF000000u) == 0)
+            {
+                count += 8;
+                value <<= 8;
+            }
+
+            if ((value & 0xF0000000u) == 0)
+            {
+                count += 4;
+                value <<= 4;
+            }
+
+            if ((value & 0xC0000000u) == 0)
+            {
+                count += 2;
+                value <<= 2;
+            }
+
+            if ((value & 0x80000000u) == 0)
             {
                 count++;
             }
@@ -670,14 +702,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
         private static int PopCount(uint value)
         {
-            var count = 0;
-            while (value != 0)
-            {
-                value &= value - 1;
-                count++;
-            }
-
-            return count;
+            value -= (value >> 1) & 0x55555555u;
+            value = (value & 0x33333333u) + ((value >> 2) & 0x33333333u);
+            value = (value + (value >> 4)) & 0x0F0F0F0Fu;
+            return unchecked((int)((value * 0x01010101u) >> 24));
         }
 
         private sealed class HtMelSegmentReader
