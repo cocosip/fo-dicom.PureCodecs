@@ -1004,18 +1004,34 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 _lastByte = value;
             }
 
-            private void ReadWord()
+        private void ReadWord()
+        {
+            if (_bits > 32)
             {
-                if (_bits > 32)
+                return;
+            }
+
+            if (_lastByte != _unstuffLimit && _offset + 4 <= _size)
+            {
+                var b0 = _data[_offset];
+                var b1 = _data[_offset + 1];
+                var b2 = _data[_offset + 2];
+                var b3 = _data[_offset + 3];
+                if (b0 != _unstuffLimit && b1 != _unstuffLimit && b2 != _unstuffLimit && b3 != _unstuffLimit)
                 {
+                    _tmp |= (ulong)(uint)(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) << _bits;
+                    _bits += 32;
+                    _offset += 4;
+                    _lastByte = b3;
                     return;
                 }
-
-                for (var i = 0; i < 4; i++)
-                {
-                    ReadByte();
-                }
             }
+
+            for (var i = 0; i < 4; i++)
+            {
+                ReadByte();
+            }
+        }
         }
 
         private sealed class HtReverseMrpReader
