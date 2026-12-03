@@ -220,7 +220,7 @@ public sealed class Jpeg2000HtCodecRoundTripTests
     }
 
     [Fact]
-    public void Htj2k_lossless_codestream_ends_at_eoc_without_fragment_padding()
+    public void Htj2k_lossless_fragment_is_even_and_ends_at_eoc_with_at_most_one_pad_byte()
     {
         var dataset = DicomPixelDataFixtures.CreateMonochrome16(rows: 459, columns: 888);
         var source = DicomPixelData.Create(dataset);
@@ -232,7 +232,13 @@ public sealed class Jpeg2000HtCodecRoundTripTests
         var codestream = compressed.GetFrame(0).Data;
 
         Assert.True(StartsWith(codestream, new byte[] { 0xFF, Jpeg2000Marker.SOC }));
-        Assert.Equal(codestream.Length - 2, LastMarkerOffset(codestream, Jpeg2000Marker.EOC));
+        Assert.Equal(0, codestream.Length & 1);
+        var eocEnd = LastMarkerOffset(codestream, Jpeg2000Marker.EOC) + 2;
+        Assert.InRange(codestream.Length - eocEnd, 0, 1);
+        if (codestream.Length > eocEnd)
+        {
+            Assert.Equal(0, codestream[eocEnd]);
+        }
     }
 
     [Fact]
