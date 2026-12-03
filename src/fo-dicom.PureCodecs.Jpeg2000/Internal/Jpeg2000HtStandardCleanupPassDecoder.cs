@@ -4,6 +4,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 {
     internal static class Jpeg2000HtStandardCleanupPassDecoder
     {
+        [ThreadStatic]
+        private static ushort[]? _scratchBuffer;
+
         public static Jpeg2000ClassicCodeBlock Decode(byte[] cleanupPass, int width, int height, int missingMostSignificantBits)
         {
             return Decode(cleanupPass, Array.Empty<byte>(), passCount: 1, width, height, missingMostSignificantBits);
@@ -59,7 +62,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
 
             var sstr = ((width + 2) + 7) & ~7;
-            var scratch = new ushort[sstr * (((height + 1) / 2) + 1)];
+            var scratch = RentScratch(sstr * (((height + 1) / 2) + 1));
             DecodeMelVlc(cleanupPass, width, height, lcup, scup, sstr, scratch);
             var coefficients = DecodeMagSgn(cleanupPass, width, height, lcup, scup, sstr, scratch, p, missingMostSignificantBits + 2);
             if (passCount > 1)
@@ -68,6 +71,20 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
 
             return coefficients;
+        }
+
+        private static ushort[] RentScratch(int length)
+        {
+            var scratch = _scratchBuffer;
+            if (scratch == null || scratch.Length < length)
+            {
+                scratch = new ushort[length];
+                _scratchBuffer = scratch;
+                return scratch;
+            }
+
+            System.Array.Clear(scratch, 0, scratch.Length);
+            return scratch;
         }
 
         private static void DecodeRefinementPasses(
@@ -607,6 +624,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             vScratch[Math.Min(vp, vScratch.Length - 1)] = prevVn;
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private static int Kappa(int inf, uint currentVn, uint nextVn)
         {
             var gamma = inf & 0xF0;
@@ -640,11 +658,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             coefficients[index] = unchecked((int)(sign ? 0x80000000u | magnitude : magnitude));
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private static uint MaskLowBits(int bitCount)
         {
             return bitCount >= 32 ? uint.MaxValue : (1u << bitCount) - 1u;
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private static int CountLeadingZeros(uint value)
         {
             if (value == 0)
@@ -685,6 +705,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return count;
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private static uint ReadTwoUShorts(ushort[] data, int index)
         {
             var low = index >= 0 && index < data.Length ? data[index] : 0;
@@ -692,6 +713,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return (uint)(low | (high << 16));
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private static void WriteLowUShort(ushort[] data, int index, uint value)
         {
             if (index >= 0 && index < data.Length)
@@ -700,6 +722,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private static int PopCount(uint value)
         {
             value -= (value >> 1) & 0x55555555u;
