@@ -482,7 +482,7 @@ instead of copying them. The classic decoder applies the same precomputed
 tables, stripe skips, and index arithmetic.
 
 The measured lossless encode time for `mono12-detail` fell from 55.3 ms to
-40.9-44.6 ms, and the measured lossy encode time for `mono12-smooth` from
+40.9-44.9 ms, and the measured lossy encode time for `mono12-smooth` from
 111.1 ms to 92.2-100.7 ms. All measured steps kept the encoded DICOM output
 byte-identical to the frozen `artifacts/j2k-baseline` files captured before the
 work, and `--compare --verify-only` qualified every operation for JPEG 2000
@@ -490,6 +490,15 @@ Lossless and Lossy. Times are paired alternating batches on logical CPU 4 from
 the in-repository comparison harness; the reference side swung between 9.9 and
 14.8 ms for the same lossless case, so only absolute managed times across
 repeated runs are meaningful.
+
+Stopwatch attribution on the remaining lossless encode splits it into roughly
+25 ms of tier-1 coding, 10 ms of packet work, and 1.5 ms of wavelet. Inside the
+packet phase, the threshold bisection re-selecting passes for every layer costs
+about 5 ms, the candidate byte estimates about 2 ms, and the real packet
+assembly about 3 ms. A microbenchmark of the MQ coder alone reaches 450000 bits
+in 2.5 ms, which is the same order as the reference arithmetic coder, so the
+remaining gap is the per-sample pass scanning that cannot be vectorized rather
+than the entropy coder.
 
 Reproducing the HTJ2K rows exposed two defects that predate this work. The
 encoder emitted an odd-length Pixel Data fragment whenever the codestream was
