@@ -526,6 +526,14 @@ measure 0.1 ms of packets, about 4 ms of code-block and wavelet work, and 0.3 ms
 of packing, so the rest of the reported decode time sits in the surrounding
 transcode pipeline that both sides share.
 
+One HTJ2K measurement caveat belongs with these numbers: the mono12 fixture
+decode reading swings between 170 ms and 275 ms for unchanged code on this
+machine, and the paired encode reading swings between 37 ms and 53 ms, so only
+the per-operation medians of one paired run are comparable and single readings
+must not be treated as a regression or an improvement. The 288 by 288 HTJ2K
+decode carries two frames, which is why its reported time is roughly twice the
+per-frame codec time plus the shared pipeline cost.
+
 Reproducing the HTJ2K rows exposed two defects that predate this work. The
 encoder emitted an odd-length Pixel Data fragment whenever the codestream was
 odd, which DICOM forbids and which stopped validation before any timing ran;
