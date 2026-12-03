@@ -98,64 +98,16 @@ jobs:
       - name: Build
         run: dotnet build "$SOLUTION_PATH" --configuration "$CONFIGURATION" --no-restore --verbosity minimal
 
-      # ponytail: the test host is retried once when it aborts (SIGABRT/SIGSEGV,
-      # exit 134/139). The only native code in that process is the fo-dicom.Codecs
-      # reference used for comparison by the tests in the NativeReference
-      # collection, and it corrupts the process heap intermittently (libjpeg-turbo
-      # frees the managed output buffer when an encode outgrows its preallocated
-      # size). Those tests already run isolated from the parallel pure-codec
-      # tests; no assertion or row failure is ever retried. Drop the retry once
-      # the reference native libraries stop corrupting memory.
+      # The fo-dicom.Codecs reference codecs (trait Requires=NativeReference) are
+      # not part of this gate. They corrupt the process heap on Linux
+      # ("free(): invalid pointer", "malloc(): unaligned tcache chunk") and
+      # abort the test host at random positions, so on Linux only the pure-codec
+      # tests run here. Run the reference comparisons on Windows with
+      # `dotnet test -- --filter-trait "Requires=NativeReference"`.
       #
       # The runner starts bash with -e, so `dotnet test` has to be guarded with
-      # `|| code=$?`; otherwise the first abort ends the step before the retry.
-      - name: Diagnose native reference classes
-        shell: bash
-        run: |
-          set -uo pipefail
-
-          methods=(
-            Default_jpeg_parameters_match_fo_dicom_color_conversion_default
-            Process1_maps_core_422_sample_factor_to_jpeg_sampling_factors
-            Process1_smoothing_changes_codestream_and_zero_preserves_default
-            Pure_process2_4_rejects_unsafe_smoothing_before_emitting_a_frame
-            Process2_4_smoothing_changes_output_and_cross_decodes_in_both_directions
-            Ybr_full_to_rgb_conversion_maps_samples
-            Ybr_full_to_rgb_preserves_rounding_and_clamping
-            Rgb_to_ybr_full_uses_native_fixed_point_rounding
-            Ybr_full_422_to_rgb_conversion_expands_shared_chroma
-            Planar_rgb_to_interleaved_conversion_reorders_samples
-            Process1_decode_converts_ybr_full_to_rgb_when_requested
-            Process1_encode_accepts_rgb_planar_by_normalizing_to_interleaved
-            Process1_encode_converts_rgb_to_ybr_full_422_with_native_jpeg_sampling
-            Process1_encodes_raw_ybr_full_422_for_native_decode
-            Process1_rgb_encode_then_decode_is_not_less_accurate_than_native_default
-            Process1_normalizes_8_bit_samples_from_16_bit_dicom_containers
-            Process2_4_12_bit_rgb_sf444_interoperates_in_both_directions
-            Process2_4_12_bit_planar_rgb_is_normalized_before_native_decode
-            Process2_4_decodes_16_bit_dqt_identically_with_native
-            Process2_4_rejects_invalid_16_bit_dqt_payloads
-            Process1_decodes_native_ybr_full_422_fixture_within_measured_native_tolerance
-            Process1_decodes_native_narrow_ybr_full_422_within_measured_native_tolerance
-            Process1_reencodes_native_ybr_full_422_fixture_for_native_decode_within_measured_tolerance
-            Process1_rejects_unsupported_photometric_interpretation
-            Process14_round_trip_covers_8_and_16_bit_data_for_integration_matrix
-            Process14_sv1_round_trip_covers_8_and_16_bit_data_for_integration_matrix
-          )
-
-          args=()
-          for method in "${methods[@]}"; do
-            args+=(--filter-method "*.JpegDicomIntegrationTests.$method")
-            codes=()
-            for _ in 1 2; do
-              code=0
-              dotnet test "$SOLUTION_PATH" --configuration "$CONFIGURATION" --no-build --verbosity minimal -- "${args[@]}" || code=$?
-              codes+=("$code")
-            done
-            joined=$(IFS=,; echo "${codes[*]}")
-            echo "DIAG|prefix|$method|exits=$joined"
-          done
-
+      # `|| code=$?`; otherwise a non-zero exit ends the step before the retry.
+      # The abort retry stays as a safety net and never retries a test failure.
       - name: Test
         shell: bash
         run: |
@@ -163,14 +115,14 @@ jobs:
 
           for _ in 1 2; do
             code=0
-            dotnet test "$SOLUTION_PATH" --configuration "$CONFIGURATION" --no-build --verbosity minimal || code=$?
+            dotnet test "$SOLUTION_PATH" --configuration "$CONFIGURATION" --no-build --verbosity minimal -- --filter-not-trait "Requires=NativeReference" || code=$?
             if [[ "$code" -eq 0 ]]; then
               exit 0
             fi
             if [[ "$code" -ne 134 && "$code" -ne 139 ]]; then
               exit "$code"
             fi
-            echo "::warning::The test host aborted (exit $code); retrying once because the reference fo-dicom.Codecs native code aborts intermittently."
+            echo "::warning::The test host aborted (exit $code); retrying once."
           done
 
           exit 1

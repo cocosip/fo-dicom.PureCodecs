@@ -60,8 +60,14 @@ Run from the repository root:
 ```bash
 dotnet restore fo-dicom.PureCodecs.slnx
 dotnet build fo-dicom.PureCodecs.slnx -c Release --no-restore
-dotnet test fo-dicom.PureCodecs.slnx -c Release --no-build --verbosity normal
+dotnet test fo-dicom.PureCodecs.slnx -c Release --no-build --verbosity normal -- --filter-not-trait "Requires=NativeReference"
 ```
+
+The `Requires=NativeReference` tests compare against the `fo-dicom.Codecs`
+native codecs. They require Windows because the reference native libraries
+corrupt the process heap on Linux, so the Linux CI gate excludes them. On
+Windows, run them with `--filter-trait "Requires=NativeReference"` instead of
+`--filter-not-trait`.
 
 Verify the packed package and consumer applications:
 
@@ -73,9 +79,9 @@ bash ./eng/verify-package-consumer-smoke.sh
 .\eng\Verify-PackageConsumerSmoke.ps1 -RequireNet472
 ```
 
-CI runs restore, build, and the full test suite for pull requests and pushes to
-`master` or `main`. Tag pushes matching `v*` additionally pack, publish, and
-create a GitHub Release.
+CI runs restore, build, and the pure-codec test suite for pull requests and
+pushes to `master` or `main`. Tag pushes matching `v*` additionally pack,
+publish, and create a GitHub Release.
 
 ## Acceptance Rules
 

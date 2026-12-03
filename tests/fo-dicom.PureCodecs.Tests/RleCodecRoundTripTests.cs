@@ -9,6 +9,7 @@ using Xunit;
 namespace FellowOakDicom.PureCodecs.Tests;
 
 [Collection(NativeReferenceCollection.Name)]
+[Trait("Requires", "NativeReference")]
 public sealed class RleCodecRoundTripTests
 {
     [Fact]

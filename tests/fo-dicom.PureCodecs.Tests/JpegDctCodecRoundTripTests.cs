@@ -9,6 +9,7 @@ using NativeJpegProcess4Codec = FellowOakDicom.Imaging.NativeCodec.DicomJpegProc
 namespace FellowOakDicom.PureCodecs.Tests;
 
 [Collection(NativeReferenceCollection.Name)]
+[Trait("Requires", "NativeReference")]
 public sealed class JpegDctCodecRoundTripTests
 {
     [Fact]

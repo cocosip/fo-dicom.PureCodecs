@@ -14,6 +14,7 @@ using NativeJpegLossless14Sv1Codec = FellowOakDicom.Imaging.NativeCodec.DicomJpe
 namespace FellowOakDicom.PureCodecs.Tests;
 
 [Collection(NativeReferenceCollection.Name)]
+[Trait("Requires", "NativeReference")]
 public sealed class JpegLosslessCodecRoundTripTests
 {
     [Fact]

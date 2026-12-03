@@ -10,6 +10,7 @@ using NativeJpegLsLosslessCodec = FellowOakDicom.Imaging.NativeCodec.DicomJpegLs
 namespace FellowOakDicom.PureCodecs.Tests;
 
 [Collection(NativeReferenceCollection.Name)]
+[Trait("Requires", "NativeReference")]
 public sealed class JpegLsColorTransformTests
 {
     private const byte ApplicationData8 = JpegLsMarker.APP0 + 8;

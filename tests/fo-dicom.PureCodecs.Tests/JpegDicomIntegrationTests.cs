@@ -14,6 +14,7 @@ using NativeJpegSampleFactor = FellowOakDicom.Imaging.NativeCodec.DicomJpegSampl
 namespace FellowOakDicom.PureCodecs.Tests;
 
 [Collection(NativeReferenceCollection.Name)]
+[Trait("Requires", "NativeReference")]
 public sealed class JpegDicomIntegrationTests
 {
     [Fact]

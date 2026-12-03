@@ -109,14 +109,20 @@ verification results and test commands are recorded in the
 
 ## Native Interoperability Validation
 
-Interoperability against the reference side is part of the normal xUnit suite.
-The tests use the public C# API of the normally restored `fo-dicom.Codecs` 6.0.0
-NuGet package, and every test that calls a reference codec runs in the isolated
-`NativeReference` collection so the native libraries are never entered from two
-threads at once.
+Interoperability against the reference side is part of the xUnit suite. The
+tests use the public C# API of the normally restored `fo-dicom.Codecs` 6.0.0
+NuGet package, carry the `Requires=NativeReference` trait, and run in the
+isolated `NativeReference` collection so the native libraries are never entered
+from two threads at once.
+
+Those tests require Windows. The reference native libraries corrupt the process
+heap on Linux (`free(): invalid pointer`, `malloc(): unaligned tcache chunk`),
+so the Linux CI gate runs the pure-codec tests only. On Windows, run both
+halves:
 
 ```powershell
-dotnet test fo-dicom.PureCodecs.slnx -c Release
+dotnet test fo-dicom.PureCodecs.slnx -c Release -- --filter-not-trait "Requires=NativeReference"
+dotnet test fo-dicom.PureCodecs.slnx -c Release -- --filter-trait "Requires=NativeReference"
 ```
 
 ## Performance Benchmarks
