@@ -62,10 +62,13 @@ internal sealed record ProbeImage(ProbeImage.PixelLayout Layout, byte[][] Frames
         var limit = syntax == DicomTransferSyntax.JPEGProcess1 || syntax == DicomTransferSyntax.JPEGProcess2_4
             ? pure.Layout.BitsStored <= 8 ? 2 : 16
             : syntax == DicomTransferSyntax.JPEG2000Lossy ? 1 : 0;
-        var maximum = CompareSamples(pure, reference).Max(result => result.Maximum);
+        var differences = CompareSamples(pure, reference);
+        var maximum = differences.Max(result => result.Maximum);
         if (maximum > limit)
         {
-            throw new InvalidDataException($"Same-stream maximum decoded sample difference {maximum} exceeds {limit}.");
+            var changed = differences.Sum(result => result.Changed);
+            throw new InvalidDataException(
+                $"Same-stream maximum decoded sample difference {maximum} exceeds {limit} ({changed} samples changed).");
         }
 
         if (!syntax.IsLossy && !ExactSamples(pure, reference))
@@ -154,15 +157,17 @@ internal sealed record ProbeImage(ProbeImage.PixelLayout Layout, byte[][] Frames
             for (var component = 0; component < a.SamplesPerPixel; component++)
             {
                 var maximum = 0;
+                var changed = 0;
                 long squared = 0;
                 for (var pixel = 0; pixel < a.PixelCount; pixel++)
                 {
                     var difference = ReadSample(rawA, a, pixel, component) - ReadSample(rawB, b, pixel, component);
                     maximum = Math.Max(maximum, Math.Abs(difference));
+                    changed += difference == 0 ? 0 : 1;
                     squared += (long)difference * difference;
                 }
 
-                results[frame * a.SamplesPerPixel + component] = new SampleDifference(maximum, squared);
+                results[frame * a.SamplesPerPixel + component] = new SampleDifference(maximum, squared, changed);
             }
         }
 
@@ -199,5 +204,5 @@ internal sealed record ProbeImage(ProbeImage.PixelLayout Layout, byte[][] Frames
     }
 
     public sealed record FrameDifference(int PureBytes, int ReferenceBytes, string PureSha256, string ReferenceSha256, int? FirstDifference);
-    private sealed record SampleDifference(int Maximum, long SquaredError);
+    private sealed record SampleDifference(int Maximum, long SquaredError, int Changed);
 }

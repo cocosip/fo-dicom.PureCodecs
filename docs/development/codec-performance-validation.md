@@ -506,8 +506,13 @@ odd, which DICOM forbids and which stopped validation before any timing ran;
 the codec boundary now adds the single zero pad byte and HTJ2K Lossless
 qualifies all four operations with output identical to the reference. HTJ2K
 Lossy still disagrees with the reference decoder by one sample on the same
-stream for both cases, so its encode and decode rows remain unqualified. Both
-behaviors reproduce on `ae10347`. See `artifacts/j2k-r2a` through
+stream for both cases, so its encode and decode rows remain unqualified: 110
+of 517632 samples differ on the generated case and 61 differ on the reference
+fixture, every one of them by one unit. Switching the final float rounding
+between half-away-from-zero and half-up left both counts unchanged, so the
+difference is not a tie-breaking rule but a small divergence in the inverse
+irreversible transform. Both behaviors reproduce on `ae10347`. See
+`artifacts/j2k-r2a` through
 `artifacts/j2k-r2g` for the comparison outputs. The JPEG 2000 stage remains
 open: classic encode and decode are still 2.6-5.4 times the reference and the
 HTJ2K same-stream mismatch must be resolved before its stage can be measured.
