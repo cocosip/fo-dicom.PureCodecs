@@ -518,6 +518,14 @@ with byte-identical output, and a code-block now encodes in about 7 ns per
 coefficient. Wall-clock encode readings on this machine swing by +-10 percent
 between runs, so smaller changes cannot be attributed reliably.
 
+The HTJ2K decoder now decodes a code-block straight into its coefficient array,
+which removes the copy the code-block wrapper used to make and lets the
+reversible unscale run in place, and the component buffer itself carries the
+inverse transform instead of a second array. Inside the tile decoder the phases
+measure 0.1 ms of packets, about 4 ms of code-block and wavelet work, and 0.3 ms
+of packing, so the rest of the reported decode time sits in the surrounding
+transcode pipeline that both sides share.
+
 Reproducing the HTJ2K rows exposed two defects that predate this work. The
 encoder emitted an odd-length Pixel Data fragment whenever the codestream was
 odd, which DICOM forbids and which stopped validation before any timing ran;
