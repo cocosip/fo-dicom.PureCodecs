@@ -100,9 +100,12 @@ jobs:
 
       # ponytail: the test host is retried once when it aborts (SIGABRT/SIGSEGV,
       # exit 134/139). The only native code in that process is the fo-dicom.Codecs
-      # reference loaded by two comparison tests, and it aborts intermittently
-      # ("free(): invalid pointer"); no assertion or row failure is ever retried.
-      # Drop the retry once the reference native libraries stop aborting.
+      # reference used for comparison by the tests in the NativeReference
+      # collection, and it corrupts the process heap intermittently (libjpeg-turbo
+      # frees the managed output buffer when an encode outgrows its preallocated
+      # size). Those tests already run isolated from the parallel pure-codec
+      # tests; no assertion or row failure is ever retried. Drop the retry once
+      # the reference native libraries stop corrupting memory.
       - name: Test
         shell: bash
         run: |

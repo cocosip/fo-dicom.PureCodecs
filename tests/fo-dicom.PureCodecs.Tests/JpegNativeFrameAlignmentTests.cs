@@ -11,6 +11,7 @@ using NativeJpegProcess4Codec = FellowOakDicom.Imaging.NativeCodec.DicomJpegProc
 
 namespace FellowOakDicom.PureCodecs.Tests;
 
+[Collection(NativeReferenceCollection.Name)]
 public sealed class JpegNativeFrameAlignmentTests
 {
     [Theory]

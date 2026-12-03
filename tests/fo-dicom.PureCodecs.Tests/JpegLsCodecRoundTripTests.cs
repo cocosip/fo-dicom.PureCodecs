@@ -10,6 +10,7 @@ using NativeJpegLsLosslessCodec = FellowOakDicom.Imaging.NativeCodec.DicomJpegLs
 
 namespace FellowOakDicom.PureCodecs.Tests;
 
+[Collection(NativeReferenceCollection.Name)]
 public sealed class JpegLsCodecRoundTripTests
 {
     [Fact]
