@@ -741,7 +741,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 {
                     if (blocksByResolution[resolution].Count != 0)
                     {
-                        baseBytes += baseEncoders[resolution].EncodePacket(previousLayers[layer][resolution], layer).Length;
+                        baseBytes += baseEncoders[resolution].MeasurePacketLength(previousLayers[layer][resolution], layer);
                     }
                 }
             }
@@ -894,7 +894,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             {
                 if (blocksByResolution[resolution].Count != 0)
                 {
-                    total += baseEncoders[resolution].Clone().EncodePacket(candidateLayer[resolution], candidateLayerIndex).Length;
+                    total += baseEncoders[resolution].Clone().MeasurePacketLength(candidateLayer[resolution], candidateLayerIndex);
                 }
             }
 
