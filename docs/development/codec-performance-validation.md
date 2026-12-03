@@ -519,7 +519,9 @@ of 517632 samples differ on the generated case and 61 differ on the reference
 fixture, every one of them by one unit. Switching the final float rounding
 between half-away-from-zero and half-up left both counts unchanged, so the
 difference is not a tie-breaking rule but a small divergence in the inverse
-irreversible transform. Both behaviors reproduce on `ae10347`. See
+irreversible transform. Evaluating that transform in single precision, the
+arithmetic width both reference decoders use, reduced the counts to 19 and 9
+without changing any lossless output. Both behaviors reproduce on `ae10347`. See
 `artifacts/j2k-r2a` through
 `artifacts/j2k-r2g` for the comparison outputs. The JPEG 2000 stage remains
 open: classic encode and decode are still 2.6-5.4 times the reference and the

@@ -1743,8 +1743,9 @@ public sealed class Jpeg2000StandardInternalTests
             1,
             1);
 
-        Assert.Equal(-127.995771949918, coefficients[0], precision: 6);
-        Assert.Equal(127.995769159094, coefficients[1], precision: 6);
+        // The lifting runs in single precision, matching the reference decoder arithmetic.
+        Assert.Equal(-127.99577331542969, coefficients[0], precision: 6);
+        Assert.Equal(127.99578857421875, coefficients[1], precision: 6);
     }
 
     private static DicomDataset CloneForTransferSyntax(DicomDataset source, DicomTransferSyntax transferSyntax)

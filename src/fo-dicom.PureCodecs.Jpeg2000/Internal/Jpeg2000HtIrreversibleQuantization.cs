@@ -68,10 +68,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         public static double[] FromSignMagnitude(IReadOnlyList<int> coefficients, double delta)
         {
             var samples = new double[coefficients.Count];
+            var singleDelta = (float)delta;
             for (var i = 0; i < coefficients.Count; i++)
             {
                 var value = unchecked((uint)coefficients[i]);
-                var magnitude = (value & 0x7FFFFFFFu) * delta;
+                var magnitude = (float)(value & 0x7FFFFFFFu) * singleDelta;
                 samples[i] = (value & 0x80000000u) != 0 ? -magnitude : magnitude;
             }
 

@@ -16,6 +16,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private const double Delta97Inverse = 0.443506852;
         private const double InvK97Inverse = 0.812893066;
         private const double OpenJpegTwoInvK97 = 1.625732422;
+        private const float InvK97InverseSingle = 0.812893066f;
+        private const float OpenJpegTwoInvK97Single = 1.625732422f;
+        private const float Alpha97InverseSingle = -1.586134342f;
+        private const float Beta97InverseSingle = -0.052980118f;
+        private const float Gamma97InverseSingle = 0.882911075f;
+        private const float Delta97InverseSingle = 0.443506852f;
 
         public static void Forward97(double[] data, int width, int height, int levels)
         {
@@ -82,9 +88,22 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 heights[i] = (heights[i - 1] + 1) >> 1;
             }
 
+            // Both reference decoders run the irreversible transform in single precision, so the
+            // lifting is evaluated in float and the result is widened for the final rounding.
+            var single = new float[data.Length];
+            for (var i = 0; i < data.Length; i++)
+            {
+                single[i] = (float)data[i];
+            }
+
             for (var level = levels - 1; level >= 0; level--)
             {
-                Inverse97_2D(data, widths[level], heights[level], width, useOpenJphNormalization);
+                Inverse97_2D(single, widths[level], heights[level], width, useOpenJphNormalization);
+            }
+
+            for (var i = 0; i < data.Length; i++)
+            {
+                data[i] = single[i];
             }
         }
 
@@ -167,7 +186,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         }
 
         private static void Inverse97_2D(
-            double[] data,
+            float[] data,
             int width,
             int height,
             int stride,
@@ -175,7 +194,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         {
             if (width > 1)
             {
-                var row = new double[width];
+                var row = new float[width];
                 for (var y = 0; y < height; y++)
                 {
                     Array.Copy(data, y * stride, row, 0, width);
@@ -186,7 +205,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             if (height > 1)
             {
-                var column = new double[height];
+                var column = new float[height];
                 for (var x = 0; x < width; x++)
                 {
                     for (var y = 0; y < height; y++)
@@ -203,7 +222,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        private static void Inverse97_1D(double[] data, bool useOpenJphNormalization)
+        private static void Inverse97_1D(float[] data, bool useOpenJphNormalization)
         {
             var width = data.Length;
             if (width <= 1)
@@ -213,7 +232,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             var lowCount = (width + 1) >> 1;
             var highCount = width - lowCount;
-            var temp = new double[width];
+            var temp = new float[width];
             for (var i = 0; i < lowCount; i++)
             {
                 temp[2 * i] = data[i];
@@ -227,21 +246,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             Array.Copy(temp, data, width);
             for (var i = 0; i < Math.Min(lowCount, highCount); i++)
             {
-                data[2 * i] /= InvK97Inverse;
+                data[2 * i] /= InvK97InverseSingle;
                 data[(2 * i) + 1] *= useOpenJphNormalization
-                    ? InvK97Inverse
-                    : OpenJpegTwoInvK97;
+                    ? InvK97InverseSingle
+                    : OpenJpegTwoInvK97Single;
             }
 
             if (lowCount > highCount)
             {
-                data[(lowCount - 1) * 2] /= InvK97Inverse;
+                data[(lowCount - 1) * 2] /= InvK97InverseSingle;
             }
 
-            EncodeStep97Inverse(data, 1, 1, lowCount, Math.Min(lowCount, highCount), -Delta97Inverse);
-            EncodeStep97Inverse(data, 0, 2, highCount, Math.Min(highCount, lowCount - 1), -Gamma97Inverse);
-            EncodeStep97Inverse(data, 1, 1, lowCount, Math.Min(lowCount, highCount), -Beta97Inverse);
-            EncodeStep97Inverse(data, 0, 2, highCount, Math.Min(highCount, lowCount - 1), -Alpha97Inverse);
+            EncodeStep97Inverse(data, 1, 1, lowCount, Math.Min(lowCount, highCount), -Delta97InverseSingle);
+            EncodeStep97Inverse(data, 0, 2, highCount, Math.Min(highCount, lowCount - 1), -Gamma97InverseSingle);
+            EncodeStep97Inverse(data, 1, 1, lowCount, Math.Min(lowCount, highCount), -Beta97InverseSingle);
+            EncodeStep97Inverse(data, 0, 2, highCount, Math.Min(highCount, lowCount - 1), -Alpha97InverseSingle);
         }
 
         private static void EncodeStep97(float[] data, int flStart, int fwStart, int end, int middle, float coefficient)
@@ -266,7 +285,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        private static void EncodeStep97Inverse(double[] data, int flStart, int fwStart, int end, int middle, double coefficient)
+        private static void EncodeStep97Inverse(float[] data, int flStart, int fwStart, int end, int middle, float coefficient)
         {
             if (middle > 0)
             {
