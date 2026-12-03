@@ -84,11 +84,11 @@ two open checks before advancing to JPEG-LS.
 2. **Check the existing baseline.** From the repository root, restore, build
    Release, and run the tests using the
    [baseline commands](verification-baseline.md#standard-verification-sequence).
-   After the Release build, this command runs the existing RLE cross-decode
-   check for a quick diagnosis.
+   After the Release build, this command runs the existing RLE correctness
+   checks for a quick diagnosis.
 
    ```powershell
-   dotnet run --project tools/fo-dicom.PureCodecs.InteropValidation -c Release --no-build -- --worker rle
+   dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --format rle --verify-only
    ```
 
 3. **Freeze the shared input.** Start RLE with 8-bit and 16-bit monochrome,
@@ -116,12 +116,16 @@ two open checks before advancing to JPEG-LS.
 ### RLE Lossless Comparison
 
 After the Release build, run the four-way correctness checks and paired
-timings from the repository root. Choose a new output directory for each run.
-Append `--validate-only` to run the correctness checks alone.
+timings from the repository root. Choose a new output directory for each run
+with `--output`; `--verify-only` runs the correctness checks alone.
 
 ```powershell
-dotnet run --project tools/fo-dicom.PureCodecs.InteropValidation -c Release --no-build -- --rle-compare artifacts/rle-validation/new-run
+dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --full --format rle --runs 31 --output artifacts/codec-comparison/rle
 ```
+
+The figures below were recorded with the retired process-isolated RLE runner,
+so treat them as historical evidence rather than the output of the command
+above:
 
 On 2026-12-02, the Windows x64 .NET 10 Release run passed 100 dataset paths,
 including both decoders on the original external RLE fixture. It checked 164
@@ -578,7 +582,7 @@ For each original dataset, run all four encoder-to-decoder combinations.
 ### Pixel Acceptance Limits
 
 The source-error limits below carry forward the current
-[interoperability fixture profiles](../../tools/fo-dicom.PureCodecs.InteropValidation/Program.cs).
+[comparison fixture profiles](../../benchmarks/fo-dicom.PureCodecs.Benchmarks/ProbeImage.cs).
 The same-stream limits are proposed for the paired suite. All limits are
 inclusive and expressed in stored sample units.
 

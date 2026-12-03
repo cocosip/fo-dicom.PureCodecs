@@ -32,14 +32,13 @@ sources and the results below are unchanged from the `0.5.1` baseline.
 ## Current Results
 
 The [2026-12-03 JPEG checkpoint](codec-performance-validation.md#jpeg-x64-frame-gate)
-records the later 964-test Release run, the 114-row interoperability matrix,
-the 36-row x64 native performance result and separate public-package failures.
-The release figures below are the 2026-11-05 snapshot.
+records the later Release run, the 36-row x64 native performance result and
+separate public-package failures. The release figures below are the 2026-11-05
+snapshot.
 
 | Check | Result |
 | --- | --- |
 | Release test suite | `934` passed, `0` failed, `0` skipped |
-| Process-isolated interoperability matrix | `12/12` formats passed, `114/114` complete-dataset rows passed |
 | Package layout inspection | exactly five `lib/netstandard2.0` assemblies, no native assets |
 | Consumer smoke tests | modern .NET and .NET Framework 4.7.2 passed |
 
@@ -47,15 +46,12 @@ The release figures below are the 2026-11-05 snapshot.
 
 | Project | Role and callers |
 | --- | --- |
-| `fo-dicom.PureCodecs.InteropValidation` | CI interoperability matrix, process isolation, and local RLE comparison. |
-| `fo-dicom.PureCodecs.Htj2kReference` | Generates encoded and decoded reference data through the public codec API. The reference-worker tests invoke it. |
-| `fo-dicom.PureCodecs.Htj2kValidation` | Compares HTJ2K DICOM pixel output and metadata. The display-validation tests invoke it. |
 | `fo-dicom.PureCodecs.Tools` | Local CLI that writes compressed DICOM variants through PureCodecs. Compression-plan tests reference it. |
 | `fo-dicom.NativeCodecs.Tools` | Local compression CLI and isolated HTJ2K native worker. Compression-plan and HTJ2K compatibility tests use it. |
 
 Corpus rebuild and frame export run from the standalone benchmark project.
-Removing any of the tools above requires moving or replacing its current
-CI or test coverage.
+Native-reference comparisons live in the unit tests, which run the reference
+codecs in the isolated `NativeReference` collection.
 
 ## Standard Verification Sequence
 
@@ -65,13 +61,6 @@ Run from the repository root:
 dotnet restore fo-dicom.PureCodecs.slnx
 dotnet build fo-dicom.PureCodecs.slnx -c Release --no-restore
 dotnet test fo-dicom.PureCodecs.slnx -c Release --no-build --verbosity normal
-dotnet run --project tools/fo-dicom.PureCodecs.InteropValidation -c Release --no-build -- --parallel 4 --worker-timeout-seconds 300
-```
-
-Run one interoperability format while diagnosing a codec:
-
-```bash
-dotnet run --project tools/fo-dicom.PureCodecs.InteropValidation -- --worker jpeg-ls-lossless
 ```
 
 Verify the packed package and consumer applications:
@@ -84,9 +73,9 @@ bash ./eng/verify-package-consumer-smoke.sh
 .\eng\Verify-PackageConsumerSmoke.ps1 -RequireNet472
 ```
 
-CI runs restore, build, the full test suite, and the interoperability matrix for
-pull requests and pushes to `master` or `main`. Tag pushes matching `v*`
-additionally pack, publish, and create a GitHub Release.
+CI runs restore, build, and the full test suite for pull requests and pushes to
+`master` or `main`. Tag pushes matching `v*` additionally pack, publish, and
+create a GitHub Release.
 
 ## Acceptance Rules
 

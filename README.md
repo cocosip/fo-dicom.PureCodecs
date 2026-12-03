@@ -109,23 +109,21 @@ verification results and test commands are recorded in the
 
 ## Native Interoperability Validation
 
-The Native/Pure codec interoperability matrix is a standalone process-isolated runner, not an xUnit test. It covers twelve RLE, JPEG, JPEG-LS, classic JPEG 2000, and HTJ2K transfer syntaxes, including HTJ2K `.201`, `.202`, and `.203`. Workers use the public C# API of the normally restored `fo-dicom.Codecs` 6.0.0 NuGet package as the reference side. Each format runs in its own process, defaults to four concurrent formats, and terminates a worker process tree after five minutes. A failing row is reported as a matrix failure; it is not skipped or hidden. A worker process that dies from a signal is restarted once and logged as `INTEROP|worker-abort`, because the reference native code aborts intermittently; dataset rows are never retried, so a real codec mismatch always fails the matrix.
+Interoperability against the reference side is part of the normal xUnit suite.
+The tests use the public C# API of the normally restored `fo-dicom.Codecs` 6.0.0
+NuGet package, and every test that calls a reference codec runs in the isolated
+`NativeReference` collection so the native libraries are never entered from two
+threads at once.
 
 ```powershell
-dotnet run --project tools/fo-dicom.PureCodecs.InteropValidation -- --parallel 4 --worker-timeout-seconds 300
-```
-
-Run one format directly while diagnosing a codec:
-
-```powershell
-dotnet run --project tools/fo-dicom.PureCodecs.InteropValidation -- --worker jpeg-ls-lossless
+dotnet test fo-dicom.PureCodecs.slnx -c Release
 ```
 
 ## Performance Benchmarks
 
 Run the standalone benchmark project on demand to investigate codec
 throughput, interoperability, and pixel or codestream differences. CI/CD
-builds the main solution and runs the normal tests and interoperability checks.
+builds the main solution and runs the normal tests.
 
 ```powershell
 dotnet run -c Release --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --format rle --case mono8-tiny --runs 10
@@ -188,7 +186,7 @@ The workflow is [.github/workflows/ci-cd.yml](.github/workflows/ci-cd.yml).
 
 | Event | What runs |
 | --- | --- |
-| `pull_request` to `master` | restore, build, test, fo-dicom interoperability validation |
+| `pull_request` to `master` | restore, build, test |
 | `push` to `master` | the above, plus pack and package/consumer smoke verification (no publish) |
 | `push` of a `v<Version>` tag | the above, plus the .NET Framework 4.7.2 consumer smoke, then NuGet.org publish and GitHub Release |
 | `workflow_dispatch` | same as a pull request |

@@ -267,9 +267,8 @@ public sealed class Jpeg2000HtNativeCompatibilityTests
 
     private static DicomPixelData LoadInteropFixtureToRaw(string fileName)
     {
-        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
         var file = DicomFile.Open(
-            Path.Combine(root, "tools", "fo-dicom.PureCodecs.InteropValidation", "Fixtures", fileName),
+            Path.Combine(AppContext.BaseDirectory, "TestSupport", "Fixtures", "Interop", fileName),
             FileReadOption.ReadAll);
         var pixelData = DicomPixelData.Create(file.Dataset);
         if (!pixelData.Syntax.IsEncapsulated)

@@ -128,10 +128,6 @@ jobs:
 
           exit 1
 
-      - name: Validate fo-dicom interoperability
-        timeout-minutes: 15
-        run: dotnet run --project tools/fo-dicom.PureCodecs.InteropValidation --configuration "$CONFIGURATION" --no-build -- --parallel 4 --worker-timeout-seconds 300
-
       # The repository's package verification script packs FoDicom.PureCodecs,
       # asserts the package holds only the expected managed netstandard2.0
       # assemblies (no native/runtime payload), and runs the consumer smoke app.
