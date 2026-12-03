@@ -296,32 +296,42 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private void EncodeCleanup()
         {
+            var flags = _flags;
+            var samples = _data;
+            var stride = _stride;
+            var width = _width;
+            var height = _height;
+            var bitPlane = _bitPlane;
+            var mq = Mq;
             var significantStripes = _stripeSignificant;
-            for (var stripe = 0; stripe < _height; stripe += 4)
+            for (var stripe = 0; stripe < height; stripe += 4)
             {
-                var stripeRows = _height - stripe < 4 ? _height - stripe : 4;
-                if (significantStripes[stripe >> 2] >= stripeRows * _width)
+                var stripeRows = height - stripe < 4 ? height - stripe : 4;
+                if (significantStripes[stripe >> 2] >= stripeRows * width)
                 {
                     continue;
                 }
 
-                for (var x = 0; x < _width; x++)
+                var fullStripe = stripe + 3 < height;
+                var baseIndex = ((stripe + 1) * stride) + 1;
+                for (var x = 0; x < width; x++)
                 {
-                    var canRunLength = stripe + 3 < _height;
+                    var columnIndex = baseIndex + x;
+                    var canRunLength = fullStripe;
                     var runLengthPosition = -1;
                     if (canRunLength)
                     {
-                        for (var dy = 0; dy < 4; dy++)
+                        var index = columnIndex;
+                        for (var dy = 0; dy < 4; dy++, index += stride)
                         {
-                            var index = ToIndex(x, stripe + dy);
-                            var flags = _flags[index];
-                            if ((flags & (Visited | Significant | SigNeighbors)) != 0)
+                            var flag = flags[index];
+                            if ((flag & (Visited | Significant | SigNeighbors)) != 0)
                             {
                                 canRunLength = false;
                                 break;
                             }
 
-                            if (runLengthPosition < 0 && IsSignificant(index))
+                            if (runLengthPosition < 0 && (((samples[index] < 0 ? -samples[index] : samples[index]) >> bitPlane) & 1) != 0)
                             {
                                 runLengthPosition = dy;
                             }
@@ -330,46 +340,46 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
                     if (canRunLength)
                     {
-                        Mq.Encode(runLengthPosition >= 0 ? 1 : 0, ContextRunLength);
+                        mq.Encode(runLengthPosition >= 0 ? 1 : 0, ContextRunLength);
                         if (runLengthPosition < 0)
                         {
                             continue;
                         }
 
-                        Mq.Encode((runLengthPosition >> 1) & 1, ContextUniform);
-                        Mq.Encode(runLengthPosition & 1, ContextUniform);
+                        mq.Encode((runLengthPosition >> 1) & 1, ContextUniform);
+                        mq.Encode(runLengthPosition & 1, ContextUniform);
                     }
 
-                    for (var dy = 0; dy < 4 && stripe + dy < _height; dy++)
+                    var sampleIndex = columnIndex;
+                    for (var dy = 0; dy < stripeRows; dy++, sampleIndex += stride)
                     {
                         if (canRunLength && dy < runLengthPosition)
                         {
                             continue;
                         }
 
-                        var y = stripe + dy;
-                        var index = ToIndex(x, y);
-                        var flags = _flags[index];
-                        if ((flags & Visited) != 0 || (flags & Significant) != 0)
+                        var flag = flags[sampleIndex];
+                        if ((flag & Visited) != 0 || (flag & Significant) != 0)
                         {
-                            _flags[index] &= ~Visited;
+                            flags[sampleIndex] &= ~Visited;
                             continue;
                         }
 
                         var significant = canRunLength && dy == runLengthPosition;
                         if (!significant)
                         {
-                            significant = IsSignificant(index);
-                            Mq.Encode(significant ? 1 : 0, GetZeroCodingContext(flags));
+                            var value = samples[sampleIndex];
+                            significant = ((((value < 0 ? -value : value) >> bitPlane) & 1) != 0);
+                            mq.Encode(significant ? 1 : 0, GetZeroCodingContext(flag));
                         }
 
                         if (significant)
                         {
-                            _normalizedMseDecrease += GetNormalizedMseDecreaseForSignificance(index);
-                            SetSignificant(x, y, index);
+                            _normalizedMseDecrease += GetNormalizedMseDecreaseForSignificance(sampleIndex);
+                            SetSignificant(x, stripe + dy, sampleIndex);
                         }
 
-                        _flags[index] &= ~Visited;
+                        flags[sampleIndex] &= ~Visited;
                     }
                 }
             }
