@@ -246,15 +246,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             Array.Copy(temp, data, width);
             for (var i = 0; i < Math.Min(lowCount, highCount); i++)
             {
-                data[2 * i] /= InvK97InverseSingle;
+                data[2 * i] *= K97;
                 data[(2 * i) + 1] *= useOpenJphNormalization
-                    ? InvK97InverseSingle
+                    ? InvK97
                     : OpenJpegTwoInvK97Single;
             }
 
             if (lowCount > highCount)
             {
-                data[(lowCount - 1) * 2] /= InvK97InverseSingle;
+                data[(lowCount - 1) * 2] *= K97;
             }
 
             EncodeStep97Inverse(data, 1, 1, lowCount, Math.Min(lowCount, highCount), -Delta97InverseSingle);

@@ -68,7 +68,7 @@ internal sealed record ProbeImage(ProbeImage.PixelLayout Layout, byte[][] Frames
         {
             var changed = differences.Sum(result => result.Changed);
             throw new InvalidDataException(
-                $"Same-stream maximum decoded sample difference {maximum} exceeds {limit} ({changed} samples changed).");
+                $"Same-stream maximum decoded sample difference {maximum} exceeds {limit} ({changed} samples changed). {string.Join("; ", differences.Select(result => result.Positions).Where(text => text.Length > 0))}");
         }
 
         if (!syntax.IsLossy && !ExactSamples(pure, reference))
@@ -159,15 +159,20 @@ internal sealed record ProbeImage(ProbeImage.PixelLayout Layout, byte[][] Frames
                 var maximum = 0;
                 var changed = 0;
                 long squared = 0;
+                var positions = new List<string>();
                 for (var pixel = 0; pixel < a.PixelCount; pixel++)
                 {
                     var difference = ReadSample(rawA, a, pixel, component) - ReadSample(rawB, b, pixel, component);
                     maximum = Math.Max(maximum, Math.Abs(difference));
                     changed += difference == 0 ? 0 : 1;
                     squared += (long)difference * difference;
+                    if (difference != 0 && positions.Count < 12)
+                    {
+                        positions.Add($"({pixel % a.Width},{pixel / a.Width}:{difference})");
+                    }
                 }
 
-                results[frame * a.SamplesPerPixel + component] = new SampleDifference(maximum, squared, changed);
+                results[frame * a.SamplesPerPixel + component] = new SampleDifference(maximum, squared, changed, string.Join(",", positions));
             }
         }
 
@@ -204,5 +209,5 @@ internal sealed record ProbeImage(ProbeImage.PixelLayout Layout, byte[][] Frames
     }
 
     public sealed record FrameDifference(int PureBytes, int ReferenceBytes, string PureSha256, string ReferenceSha256, int? FirstDifference);
-    private sealed record SampleDifference(int Maximum, long SquaredError, int Changed);
+    private sealed record SampleDifference(int Maximum, long SquaredError, int Changed, string Positions);
 }
