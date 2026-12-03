@@ -500,6 +500,14 @@ in 2.5 ms, which is the same order as the reference arithmetic coder, so the
 remaining gap is the per-sample pass scanning that cannot be vectorized rather
 than the entropy coder.
 
+Two further microbenchmarks bound where the tier-1 time can come from. Scanning
+2420096 stripe visits over the flag array takes 1.2 ms flat and 2.5 ms with the
+real three-level loop nesting, so scanning is not the cost. One 64 by 64 block
+spends 0.41 ms in the significance pass, 0.26 ms in refinement, and 0.33 ms in
+cleanup, matching the 25 ms total across 25 blocks. The remaining time is the
+data-dependent per-sample work, whose branches a compiler cannot predict and
+whose array accesses carry managed bounds checks.
+
 Reproducing the HTJ2K rows exposed two defects that predate this work. The
 encoder emitted an odd-length Pixel Data fragment whenever the codestream was
 odd, which DICOM forbids and which stopped validation before any timing ran;
