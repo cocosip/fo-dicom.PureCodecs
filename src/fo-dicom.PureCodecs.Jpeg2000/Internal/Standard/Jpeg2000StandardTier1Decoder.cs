@@ -457,11 +457,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             UpdateNeighbors(x, y, index);
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private int DecodeBit(int context, bool raw)
         {
             return raw ? Raw.ReadBit() : Mq.Decode(context);
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private int GetZeroCodingContext(uint flags)
         {
             return ZeroCodingContexts[(_generatorOrientation << 8) | ((int)(flags >> 4) & 0xFF)];
@@ -610,6 +612,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return ((lookup & (1 << sigBit)) != 0 && (lookup & (1 << signBit)) != 0) ? 1 : 0;
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private int OnePlusHalfStep()
         {
             var one = 1 << _bitPlane;
@@ -719,11 +722,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return horizontal > 0 || (horizontal == 0 && vertical > 0) ? 0 : 1;
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private int HalfStep()
         {
             return (1 << _bitPlane) >> 1;
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private void UpdateNeighbors(int x, int y, int index)
         {
             var negative = (_flags[index] & Sign) != 0;
@@ -754,6 +759,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             Mq.SetContextState(ContextZeroCodingStart, 4);
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private void Mark(int index, uint significantFlag, uint signFlag)
         {
             _flags[index] |= significantFlag;
