@@ -125,10 +125,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     }
 
                     WriteMagSgn(ms, first, tuple0);
-                    eValues[eIndex] = Math.Max(eValues[eIndex], first.E[1]);
+                    eValues[eIndex] = Math.Max(eValues[eIndex], first.E1);
                     eIndex++;
                     maxE = Math.Max(eValues[eIndex], eValues[eIndex + 1]) - 1;
-                    eValues[eIndex] = first.E[3];
+                    eValues[eIndex] = first.E3;
                     contextValues[contextIndex] |= (first.Rho & 2) >> 1;
                     contextIndex++;
                     var context1 = contextValues[contextIndex] + (contextValues[contextIndex + 1] << 2);
@@ -151,10 +151,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         }
 
                         WriteMagSgn(ms, second, tuple1);
-                        eValues[eIndex] = Math.Max(eValues[eIndex], second.E[1]);
+                        eValues[eIndex] = Math.Max(eValues[eIndex], second.E1);
                         eIndex++;
                         maxE = Math.Max(eValues[eIndex], eValues[eIndex + 1]) - 1;
-                        eValues[eIndex] = second.E[3];
+                        eValues[eIndex] = second.E3;
                         contextValues[contextIndex] |= (second.Rho & 2) >> 1;
                         contextIndex++;
                         context0 = contextValues[contextIndex] + (contextValues[contextIndex + 1] << 2);
@@ -169,8 +169,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
         private static void StoreInitialState(QuadInfo quad, int[] eValues, int[] contextValues, int index)
         {
-            eValues[index] = Math.Max(eValues[index], quad.E[1]);
-            eValues[index + 1] = quad.E[3];
+            eValues[index] = Math.Max(eValues[index], quad.E1);
+            eValues[index + 1] = quad.E3;
             contextValues[index] |= (quad.Rho & 2) >> 1;
             contextValues[index + 1] = (quad.Rho & 8) >> 3;
         }
@@ -178,30 +178,51 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         private static QuadInfo ReadQuad(Jpeg2000ClassicCodeBlock block, int x, int y, int bitPlane)
         {
             var rho = 0;
-            var e = new int[4];
-            var s = new uint[4];
-            ReadSample(block, x, y, bitPlane, bit: 0, e, s, ref rho);
-            ReadSample(block, x, y + 1, bitPlane, bit: 1, e, s, ref rho);
-            ReadSample(block, x + 1, y, bitPlane, bit: 2, e, s, ref rho);
-            ReadSample(block, x + 1, y + 1, bitPlane, bit: 3, e, s, ref rho);
+            var e0 = 0;
+            var e1 = 0;
+            var e2 = 0;
+            var e3 = 0;
+            var s0 = 0u;
+            var s1 = 0u;
+            var s2 = 0u;
+            var s3 = 0u;
+            if (ReadSample(block, x, y, bitPlane, out e0, out s0))
+            {
+                rho |= 1;
+            }
 
-            var eMax = Math.Max(Math.Max(e[0], e[1]), Math.Max(e[2], e[3]));
-            return new QuadInfo(rho, Math.Max(eMax, 1), eMax, BuildEps(rho, e, eMax), e, s);
+            if (ReadSample(block, x, y + 1, bitPlane, out e1, out s1))
+            {
+                rho |= 2;
+            }
+
+            if (ReadSample(block, x + 1, y, bitPlane, out e2, out s2))
+            {
+                rho |= 4;
+            }
+
+            if (ReadSample(block, x + 1, y + 1, bitPlane, out e3, out s3))
+            {
+                rho |= 8;
+            }
+
+            var eMax = Math.Max(Math.Max(e0, e1), Math.Max(e2, e3));
+            return new QuadInfo(rho, Math.Max(eMax, 1), eMax, BuildEps(rho, e0, e1, e2, e3, eMax), e0, e1, e2, e3, s0, s1, s2, s3);
         }
 
-        private static void ReadSample(
+        private static bool ReadSample(
             Jpeg2000ClassicCodeBlock block,
             int x,
             int y,
             int bitPlane,
-            int bit,
-            int[] e,
-            uint[] s,
-            ref int rho)
+            out int e,
+            out uint s)
         {
+            e = 0;
+            s = 0;
             if (x >= block.Width || y >= block.Height)
             {
-                return;
+                return false;
             }
 
             var sample = unchecked((uint)block.Coefficients[y * block.Width + x]);
@@ -209,17 +230,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             val &= ~1u;
             if (val == 0)
             {
-                return;
+                return false;
             }
 
-            rho |= 1 << bit;
             var first = val - 1;
-            e[bit] = 32 - CountLeadingZeros(first);
+            e = 32 - CountLeadingZeros(first);
             var second = first - 1;
-            s[bit] = second + (sample >> 31);
+            s = second + (sample >> 31);
+            return true;
         }
 
-        private static int BuildEps(int rho, int[] e, int eMax)
+        private static int BuildEps(int rho, int e0, int e1, int e2, int e3, int eMax)
         {
             if (eMax <= 1)
             {
@@ -227,12 +248,24 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
 
             var eps = 0;
-            for (var bit = 0; bit < 4; bit++)
+            if ((rho & 1) != 0 && e0 == eMax)
             {
-                if ((rho & (1 << bit)) != 0 && e[bit] == eMax)
-                {
-                    eps |= 1 << bit;
-                }
+                eps |= 1;
+            }
+
+            if ((rho & 2) != 0 && e1 == eMax)
+            {
+                eps |= 2;
+            }
+
+            if ((rho & 4) != 0 && e2 == eMax)
+            {
+                eps |= 4;
+            }
+
+            if ((rho & 8) != 0 && e3 == eMax)
+            {
+                eps |= 8;
             }
 
             return eps;
@@ -248,7 +281,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 }
 
                 var m = quad.U - ((tuple.Embedding >> bit) & 1);
-                writer.Encode(quad.MagSgn[bit] & ((1u << m) - 1u), m);
+                writer.Encode(quad.MagSgnAt(bit) & ((1u << m) - 1u), m);
             }
         }
 
@@ -323,7 +356,31 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
 
             var count = 0;
-            for (var bit = 31; bit >= 0 && ((value >> bit) & 1u) == 0; bit--)
+            if ((value & 0xFFFF0000u) == 0)
+            {
+                count += 16;
+                value <<= 16;
+            }
+
+            if ((value & 0xFF000000u) == 0)
+            {
+                count += 8;
+                value <<= 8;
+            }
+
+            if ((value & 0xF0000000u) == 0)
+            {
+                count += 4;
+                value <<= 4;
+            }
+
+            if ((value & 0xC0000000u) == 0)
+            {
+                count += 2;
+                value <<= 2;
+            }
+
+            if ((value & 0x80000000u) == 0)
             {
                 count++;
             }
@@ -333,14 +390,32 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
         private readonly struct QuadInfo
         {
-            public QuadInfo(int rho, int u, int eMax, int eps, int[] e, uint[] magSgn)
+            public QuadInfo(
+                int rho,
+                int u,
+                int eMax,
+                int eps,
+                int e0,
+                int e1,
+                int e2,
+                int e3,
+                uint magSgn0,
+                uint magSgn1,
+                uint magSgn2,
+                uint magSgn3)
             {
                 Rho = rho;
                 U = u;
                 EMax = eMax;
                 Eps = eps;
-                E = e;
-                MagSgn = magSgn;
+                E0 = e0;
+                E1 = e1;
+                E2 = e2;
+                E3 = e3;
+                MagSgn0 = magSgn0;
+                MagSgn1 = magSgn1;
+                MagSgn2 = magSgn2;
+                MagSgn3 = magSgn3;
             }
 
             public int Rho { get; }
@@ -351,13 +426,52 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
             public int Eps { get; }
 
-            public int[] E { get; }
+            public int E0 { get; }
 
-            public uint[] MagSgn { get; }
+            public int E1 { get; }
+
+            public int E2 { get; }
+
+            public int E3 { get; }
+
+            public uint MagSgn0 { get; }
+
+            public uint MagSgn1 { get; }
+
+            public uint MagSgn2 { get; }
+
+            public uint MagSgn3 { get; }
 
             public QuadInfo WithNonInitialU(int u, int kappa)
             {
-                return new QuadInfo(Rho, u, EMax, u > kappa ? BuildEps(Rho, E, EMax) : 0, E, MagSgn);
+                return new QuadInfo(
+                    Rho,
+                    u,
+                    EMax,
+                    u > kappa ? BuildEps(Rho, E0, E1, E2, E3, EMax) : 0,
+                    E0,
+                    E1,
+                    E2,
+                    E3,
+                    MagSgn0,
+                    MagSgn1,
+                    MagSgn2,
+                    MagSgn3);
+            }
+
+            public uint MagSgnAt(int bit)
+            {
+                switch (bit)
+                {
+                    case 0:
+                        return MagSgn0;
+                    case 1:
+                        return MagSgn1;
+                    case 2:
+                        return MagSgn2;
+                    default:
+                        return MagSgn3;
+                }
             }
         }
 

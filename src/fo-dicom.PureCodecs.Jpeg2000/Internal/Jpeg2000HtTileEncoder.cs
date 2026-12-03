@@ -398,24 +398,38 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             {
                 foreach (var band in component.GetBands(resolution, precinct))
                 {
+                    var kMax = Jpeg2000ReversibleBiboGains.BandKmax(
+                        precision,
+                        usesMultipleComponentTransform,
+                        decompositionLevels,
+                        resolution,
+                        band.Orientation);
+                    var missingMostSignificantBits = kMax - 1;
+                    var shift = 31 - kMax;
                     foreach (var block in band.CodeBlocks)
                     {
-                        var blockCoefficients = new int[block.Width * block.Height];
+                        var scaled = new int[block.Width * block.Height];
+                        var anyNonZero = false;
                         for (var y = 0; y < block.Height; y++)
                         {
-                            Array.Copy(coefficients, ((block.Y0 + y) * width) + block.X0, blockCoefficients, y * block.Width, block.Width);
+                            var source = ((block.Y0 + y) * width) + block.X0;
+                            var target = y * block.Width;
+                            for (var x = 0; x < block.Width; x++)
+                            {
+                                var value = coefficients[source + x];
+                                if (value != 0)
+                                {
+                                    anyNonZero = true;
+                                }
+
+                                var sign = value < 0 ? unchecked((int)0x80000000) : 0;
+                                scaled[target + x] = sign | (Math.Abs(value) << shift);
+                            }
                         }
 
-                        var kMax = Jpeg2000ReversibleBiboGains.BandKmax(
-                            precision,
-                            usesMultipleComponentTransform,
-                            decompositionLevels,
-                            resolution,
-                            block.Orientation);
-                        var missingMostSignificantBits = kMax - 1;
-                        var data = HasNonZero(blockCoefficients)
+                        var data = anyNonZero
                             ? Jpeg2000HtCodeBlockEncoder.EncodeStandardCleanupPass(
-                                new Jpeg2000ClassicCodeBlock(block.Width, block.Height, ScaleForOpenJphReversibleCodeBlock(blockCoefficients, kMax)),
+                                new Jpeg2000ClassicCodeBlock(block.Width, block.Height, scaled),
                                 missingMostSignificantBits)
                             : Array.Empty<byte>();
                         blocks.Add(new Jpeg2000EncodedBlock(
@@ -462,17 +476,29 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     var encodedStep = stepIndex >= 0 && stepIndex < encodedSteps.Length ? encodedSteps[stepIndex] : encodedSteps[encodedSteps.Length - 1];
                     var kMax = Jpeg2000HtIrreversibleQuantization.Kmax(encodedStep, guardBits: 1);
                     var delta = Jpeg2000HtIrreversibleQuantization.DecodeDelta(encodedStep, band.Orientation, kMax);
+                    var deltaInv = delta > 0 ? 1.0 / delta : 1.0;
+                    var missingMostSignificantBits = Math.Max(0, kMax - 1);
+                    var threshold = 1u << (30 - missingMostSignificantBits);
                     foreach (var block in band.CodeBlocks)
                     {
-                        var blockCoefficients = new double[block.Width * block.Height];
+                        var scaled = new int[block.Width * block.Height];
+                        var anySignificant = false;
                         for (var y = 0; y < block.Height; y++)
                         {
-                            Array.Copy(coefficients, ((block.Y0 + y) * width) + block.X0, blockCoefficients, y * block.Width, block.Width);
+                            var source = ((block.Y0 + y) * width) + block.X0;
+                            var target = y * block.Width;
+                            for (var x = 0; x < block.Width; x++)
+                            {
+                                var value = Jpeg2000HtIrreversibleQuantization.ToSignMagnitudeValue(coefficients[source + x], deltaInv);
+                                scaled[target + x] = value;
+                                if ((unchecked((uint)value) & 0x7FFFFFFFu) >= threshold)
+                                {
+                                    anySignificant = true;
+                                }
+                            }
                         }
 
-                        var scaled = Jpeg2000HtIrreversibleQuantization.ToSignMagnitude(blockCoefficients, delta);
-                        var missingMostSignificantBits = Math.Max(0, kMax - 1);
-                        var data = HasSignificantSignMagnitude(scaled, missingMostSignificantBits)
+                        var data = anySignificant
                             ? Jpeg2000HtCodeBlockEncoder.EncodeStandardCleanupPass(
                                 new Jpeg2000ClassicCodeBlock(block.Width, block.Height, scaled),
                                 missingMostSignificantBits)
@@ -495,49 +521,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
 
             return blocks;
-        }
-
-        private static int[] ScaleForOpenJphReversibleCodeBlock(int[] coefficients, int kMax)
-        {
-            var shift = 31 - kMax;
-            var scaled = new int[coefficients.Length];
-            for (var i = 0; i < coefficients.Length; i++)
-            {
-                var value = coefficients[i];
-                var sign = value < 0 ? unchecked((int)0x80000000) : 0;
-                var magnitude = Math.Abs(value) << shift;
-                scaled[i] = sign | magnitude;
-            }
-
-            return scaled;
-        }
-
-        private static bool HasNonZero(int[] values)
-        {
-            foreach (var value in values)
-            {
-                if (value != 0)
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static bool HasSignificantSignMagnitude(int[] values, int missingMostSignificantBits)
-        {
-            var bitPlane = 30 - missingMostSignificantBits;
-            var threshold = 1u << bitPlane;
-            foreach (var value in values)
-            {
-                if ((unchecked((uint)value) & 0x7FFFFFFFu) >= threshold)
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         private static int GainBits(int orientation)

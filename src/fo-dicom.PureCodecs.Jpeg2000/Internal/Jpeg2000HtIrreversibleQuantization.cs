@@ -85,13 +85,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             var deltaInv = delta > 0 ? 1.0 / delta : 1.0;
             for (var i = 0; i < coefficients.Length; i++)
             {
-                var t = TruncateToInt32((float)(coefficients[i] * deltaInv));
-                var sign = t < 0 ? 0x80000000u : 0u;
-                var magnitude = (uint)(t < 0 ? -t : t);
-                scaled[i] = unchecked((int)(sign | magnitude));
+                scaled[i] = ToSignMagnitudeValue(coefficients[i], deltaInv);
             }
 
             return scaled;
+        }
+
+        public static int ToSignMagnitudeValue(double value, double deltaInv)
+        {
+            var t = TruncateToInt32((float)(value * deltaInv));
+            var sign = t < 0 ? 0x80000000u : 0u;
+            var magnitude = (uint)(t < 0 ? -t : t);
+            return unchecked((int)(sign | magnitude));
         }
 
         private static ushort EncodeOpenJphStep(float delta)
