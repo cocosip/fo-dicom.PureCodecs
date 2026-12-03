@@ -60,8 +60,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             {
                 try
                 {
-                    var decoded = _frameCodec.DecodeFrame(newPixelData, ToArray(oldPixelData.GetFrame(frame)));
-                    decoded = NormalizeFrameForDecode(oldPixelData, decoded, jpegParameters);
+                    var decoded = _frameCodec.DecodeFrame(newPixelData, ToArray(oldPixelData.GetFrame(frame)), out var rgbComponents);
+                    if (!rgbComponents)
+                    {
+                        decoded = NormalizeFrameForDecode(oldPixelData, decoded, jpegParameters);
+                    }
                     newPixelData.AddFrame(CodecOutputBuffer.Create(decoded, oldPixelData.NumberOfFrames));
                 }
                 catch (Exception exception)

@@ -52,6 +52,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             return copy;
         }
 
+        internal void Clear() => Array.Clear(_coefficients, 0, CoefficientCount);
+
+        internal System.Numerics.Vector<double> LoadVector(int offset) => new System.Numerics.Vector<double>(_coefficients, offset);
+
+        internal void CopyRowFrom(System.Numerics.Vector<double> values, int offset) => values.CopyTo(_coefficients, offset);
+
         public static JpegBlock8x8 FromArray(double[] coefficients)
         {
             if (coefficients == null)

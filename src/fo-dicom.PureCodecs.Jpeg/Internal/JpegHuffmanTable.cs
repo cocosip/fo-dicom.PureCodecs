@@ -1,28 +1,40 @@
 using System;
-using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 {
     internal sealed class JpegHuffmanTable
     {
-        private readonly Dictionary<int, int> _decodeValues;
-        private readonly Dictionary<int, HuffmanCode> _encodeCodes;
+        private const int LookaheadBits = 10;
+        private const int SequentialAcLookaheadBits = 11;
+        private const int SequentialAcPrefixes = 1 << SequentialAcLookaheadBits;
+        private readonly int[] _firstCodes;
+        private readonly int[] _firstValues;
+        private readonly ushort[] _shortCodes;
+        private readonly HuffmanCode[] _encodeCodes;
         private readonly byte[] _codeLengthCounts;
         private readonly byte[] _values;
+        private int[]? _losslessDifferences;
+        private int[]? _sequentialAc;
 
         private JpegHuffmanTable(
-            Dictionary<int, int> decodeValues,
-            Dictionary<int, HuffmanCode> encodeCodes,
+            int[] firstCodes,
+            int[] firstValues,
+            ushort[] shortCodes,
+            HuffmanCode[] encodeCodes,
             byte[] codeLengthCounts,
             byte[] values)
         {
-            _decodeValues = decodeValues;
+            _firstCodes = firstCodes;
+            _firstValues = firstValues;
+            _shortCodes = shortCodes;
             _encodeCodes = encodeCodes;
             _codeLengthCounts = codeLengthCounts;
             _values = values;
         }
 
-        public static JpegHuffmanTable Build(byte[] codeLengthCounts, byte[] values)
+        public static JpegHuffmanTable Build(byte[] codeLengthCounts, byte[] values, bool forDecoding = false)
         {
             if (codeLengthCounts == null)
             {
@@ -34,8 +46,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 throw new ArgumentNullException(nameof(values));
             }
 
-            var decodeValues = new Dictionary<int, int>();
-            var encodeCodes = new Dictionary<int, HuffmanCode>();
+            if (codeLengthCounts.Length > 16)
+            {
+                throw JpegMarkerReader.CreateException("JPEG Huffman codes cannot exceed 16 bits.");
+            }
+
+            var firstCodes = new int[16];
+            var firstValues = new int[16];
+            var shortCodes = new ushort[256];
+            var encodeCodes = forDecoding ? Array.Empty<HuffmanCode>() : new HuffmanCode[256];
             var valueIndex = 0;
             var code = 0;
 
@@ -43,16 +62,40 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             {
                 var bitLength = lengthIndex + 1;
                 var count = codeLengthCounts[lengthIndex];
+                if (code + count > 1 << bitLength)
+                {
+                    throw JpegMarkerReader.CreateException("JPEG Huffman code lengths overfill the code space.");
+                }
+
+                firstCodes[lengthIndex] = code;
+                firstValues[lengthIndex] = valueIndex;
+                if (valueIndex + count > values.Length)
+                {
+                    throw JpegMarkerReader.CreateException("JPEG Huffman table has fewer values than code lengths require.");
+                }
+
+                if (forDecoding && bitLength > 8)
+                {
+                    valueIndex += count;
+                    code = (code + count) << 1;
+                    continue;
+                }
+
                 for (var index = 0; index < count; index++)
                 {
-                    if (valueIndex >= values.Length)
+                    var value = values[valueIndex++];
+                    if (!forDecoding)
                     {
-                        throw JpegMarkerReader.CreateException("JPEG Huffman table has fewer values than code lengths require.");
+                        encodeCodes[value] = new HuffmanCode(code, bitLength);
                     }
 
-                    var value = values[valueIndex++];
-                    decodeValues[Key(bitLength, code)] = value;
-                    encodeCodes[value] = new HuffmanCode(code, bitLength);
+                    if (bitLength <= 8)
+                    {
+                        var suffixCount = 1 << (8 - bitLength);
+                        var start = code * suffixCount;
+                        shortCodes.AsSpan(start, suffixCount).Fill((ushort)((bitLength << 8) | value));
+                    }
+
                     code++;
                 }
 
@@ -64,11 +107,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 throw JpegMarkerReader.CreateException("JPEG Huffman table has unused values.");
             }
 
-            var countsCopy = new byte[codeLengthCounts.Length];
-            Buffer.BlockCopy(codeLengthCounts, 0, countsCopy, 0, countsCopy.Length);
+            var countsCopy = new byte[16];
+            Buffer.BlockCopy(codeLengthCounts, 0, countsCopy, 0, codeLengthCounts.Length);
             var valuesCopy = new byte[values.Length];
             Buffer.BlockCopy(values, 0, valuesCopy, 0, valuesCopy.Length);
-            return new JpegHuffmanTable(decodeValues, encodeCodes, countsCopy, valuesCopy);
+            return new JpegHuffmanTable(firstCodes, firstValues, shortCodes, encodeCodes, countsCopy, valuesCopy);
         }
 
         public static JpegHuffmanTable CreateOptimal(int[] frequencies)
@@ -98,32 +141,46 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 
             // The pseudo-symbol prevents an all-ones code from being emitted.
             frequency[256] = 1;
-            while (true)
+            Span<int> heap = stackalloc int[257];
+            var heapSize = 0;
+            for (var symbol = 0; symbol < frequency.Length; symbol++)
             {
-                var first = FindLeastFrequentSymbol(frequency);
-                var second = FindLeastFrequentSymbol(frequency, first);
-                if (second < 0)
+                if (frequency[symbol] != 0)
                 {
-                    break;
+                    heap[heapSize++] = symbol;
                 }
+            }
+
+            for (var parent = heapSize / 2 - 1; parent >= 0; parent--)
+            {
+                MoveDown(heap, heapSize, frequency, parent, heap[parent]);
+            }
+
+            while (heapSize > 1)
+            {
+                var first = heap[0];
+                MoveDown(heap, --heapSize, frequency, 0, heap[heapSize]);
+                var second = heap[0];
 
                 frequency[first] += frequency[second];
-                frequency[second] = 0;
+                MoveDown(heap, heapSize, frequency, 0, first);
                 var firstBranchEnd = IncrementCodeSize(codeSizes, others, first);
                 others[firstBranchEnd] = second;
                 IncrementCodeSize(codeSizes, others, second);
             }
 
             var lengthCounts = new int[257];
+            var longestCode = 0;
             for (var symbol = 0; symbol < 257; symbol++)
             {
                 if (codeSizes[symbol] > 0)
                 {
                     lengthCounts[codeSizes[symbol]]++;
+                    longestCode = Math.Max(longestCode, codeSizes[symbol]);
                 }
             }
 
-            for (var length = lengthCounts.Length - 1; length > 16; length--)
+            for (var length = longestCode; length > 16; length--)
             {
                 while (lengthCounts[length] > 0)
                 {
@@ -164,7 +221,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 
             var values = new byte[valueCount];
             var valueIndex = 0;
-            for (var codeSize = 1; codeSize < codeSizes.Length; codeSize++)
+            for (var codeSize = 1; codeSize <= longestCode; codeSize++)
             {
                 for (var symbol = 0; symbol < frequencies.Length; symbol++)
                 {
@@ -197,6 +254,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             return payload;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int Decode(JpegEntropyBitReader reader)
         {
             if (reader == null)
@@ -204,13 +262,47 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 throw new ArgumentNullException(nameof(reader));
             }
 
-            var code = 0;
-            for (var bitLength = 1; bitLength <= 16; bitLength++)
+            if (reader.TryPeekByte(out var prefix))
+            {
+                var match = _shortCodes[prefix];
+                if (match != 0)
+                {
+                    reader.SkipBits(match >> 8);
+                    return match & 0xFF;
+                }
+
+                reader.SkipBits(8);
+                return DecodeLong(reader, prefix, 8);
+            }
+
+            return DecodeLong(reader, 0, 0);
+        }
+
+        private int DecodeLong(JpegEntropyBitReader reader, int code, int lengthIndex)
+        {
+            if (reader.TryPeekBits(16 - lengthIndex, out var suffix))
+            {
+                var bits = (code << (16 - lengthIndex)) | suffix;
+                for (var index = lengthIndex; index < 16; index++)
+                {
+                    var offset = (bits >> (15 - index)) - _firstCodes[index];
+                    if ((uint)offset < _codeLengthCounts[index])
+                    {
+                        reader.SkipBits(index - lengthIndex + 1);
+                        return _values[_firstValues[index] + offset];
+                    }
+                }
+
+                throw JpegMarkerReader.CreateException("JPEG Huffman code was not found in the decode table.");
+            }
+
+            for (; lengthIndex < _firstCodes.Length; lengthIndex++)
             {
                 code = (code << 1) | reader.ReadBit();
-                if (_decodeValues.TryGetValue(Key(bitLength, code), out var value))
+                var offset = code - _firstCodes[lengthIndex];
+                if ((uint)offset < _codeLengthCounts[lengthIndex])
                 {
-                    return value;
+                    return _values[_firstValues[lengthIndex] + offset];
                 }
             }
 
@@ -224,37 +316,294 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 throw new ArgumentNullException(nameof(writer));
             }
 
-            if (!_encodeCodes.TryGetValue(value, out var code))
+            if ((uint)value >= (uint)_encodeCodes.Length || _encodeCodes[value].BitLength == 0)
             {
                 throw JpegMarkerReader.CreateException($"JPEG Huffman value {value} was not found in the encode table.");
             }
 
+            var code = _encodeCodes[value];
             writer.WriteBits(code.Code, code.BitLength);
         }
 
-        private static int Key(int bitLength, int code)
+        internal long CountSequentialBits(int[] frequencies, bool ac)
         {
-            return (bitLength << 16) | code;
+            long bits = 0;
+            foreach (var symbol in _values)
+            {
+                var magnitudeLength = ac ? symbol & 15 : symbol;
+                bits += (long)frequencies[symbol] * (_encodeCodes[symbol].BitLength + magnitudeLength);
+            }
+
+            return bits;
         }
 
-        private static int FindLeastFrequentSymbol(long[] frequencies, int excluded = -1)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void WriteSequentialSymbol(JpegEntropyBitWriter writer, int entry)
         {
-            var result = -1;
-            for (var symbol = 0; symbol < frequencies.Length; symbol++)
-            {
-                if (symbol == excluded || frequencies[symbol] == 0)
-                {
-                    continue;
-                }
+            var code = _encodeCodes[entry & 255];
+            var category = (entry >> 8) & 31;
+            writer.WriteCode((uint)code.Code << category | (uint)entry >> 13, code.BitLength + category);
+        }
 
-                if (result < 0 || frequencies[symbol] <= frequencies[result])
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int DecodeLosslessDifference(JpegEntropyBitReader reader, int samplePrecision, int[]? differences = null)
+        {
+            if (differences != null && reader.TryPeekBits(LookaheadBits, out var prefix))
+            {
+                var entry = differences[prefix];
+                if (entry != 0)
                 {
-                    result = symbol;
+                    reader.SkipBits(entry & 15);
+                    return entry >> 4;
                 }
             }
 
+            return DecodeLongLosslessDifference(reader, samplePrecision);
+        }
+
+        internal int[]? GetLosslessDifferences(int samplePrecision)
+        {
+            if (samplePrecision < 8)
+            {
+                return null;
+            }
+
+            var cached = Volatile.Read(ref _losslessDifferences);
+            if (cached != null)
+            {
+                return cached;
+            }
+
+            var differences = BuildCoefficientLookup(LookaheadBits, isAc: false);
+            return Interlocked.CompareExchange(ref _losslessDifferences, differences, null) ?? differences;
+        }
+
+        internal const int NoAcLookup = int.MinValue;
+
+        internal int GetZeroCode(out int code)
+        {
+            for (var i = 0; i < _codeLengthCounts.Length; i++)
+            {
+                for (var j = 0; j < _codeLengthCounts[i]; j++)
+                {
+                    if (_values[_firstValues[i] + j] == 0)
+                    {
+                        code = _firstCodes[i] + j;
+                        return i + 1;
+                    }
+                }
+            }
+
+            code = 0;
+            return 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int DecodeSequentialDc(JpegEntropyBitReader reader, int[] differences, int[] acCodes, out int firstAc)
+        {
+            firstAc = NoAcLookup;
+            if (reader.TryPeekBits(LookaheadBits + SequentialAcLookaheadBits, out var prefix))
+            {
+                var entry = differences[prefix >> SequentialAcLookaheadBits];
+                if (entry != 0)
+                {
+                    var length = entry & 15;
+                    var ac = acCodes[(prefix >> (LookaheadBits - length)) & (SequentialAcPrefixes - 1)];
+                    if ((ac & 15) != 0)
+                    {
+                        firstAc = ac >> 4;
+                        length += ac & 15;
+                    }
+
+                    reader.SkipBits(length);
+                    return entry >> 4;
+                }
+            }
+
+            var category = Decode(reader);
+            return category == 0 ? 0 : ExtendMagnitude(reader.ReadBits(category), category);
+        }
+
+        internal int[] GetSequentialAc()
+        {
+            var cached = Volatile.Read(ref _sequentialAc);
+            if (cached != null)
+            {
+                return cached;
+            }
+
+            var codes = BuildCoefficientLookup(SequentialAcLookaheadBits, isAc: true);
+            for (var prefix = 0; prefix < SequentialAcPrefixes;)
+            {
+                var first = codes[prefix];
+                var length = first & 15;
+                if (length == 0 || first >> 4 == 0)
+                {
+                    prefix += length == 0 ? 1 : 1 << (SequentialAcLookaheadBits - length);
+                    continue;
+                }
+
+                var next = codes[(prefix << length) & (SequentialAcPrefixes - 1)];
+                var nextLength = next & 15;
+                var remaining = SequentialAcLookaheadBits - length - nextLength;
+                if (nextLength == 0 || remaining < 0)
+                {
+                    prefix++;
+                    continue;
+                }
+
+                var count = 1 << remaining;
+                codes.AsSpan(SequentialAcPrefixes + prefix, count).Fill(next);
+                prefix += count;
+            }
+            return Interlocked.CompareExchange(ref _sequentialAc, codes, null) ?? codes;
+        }
+
+        private int[] BuildCoefficientLookup(int lookaheadBits, bool isAc)
+        {
+            var codes = new int[(1 << lookaheadBits) * (isAc ? 2 : 1)];
+            var valueShift = isAc ? 12 : 4;
+            for (var lengthIndex = 0; lengthIndex < lookaheadBits; lengthIndex++)
+            {
+                var codeLength = lengthIndex + 1;
+                var count = _codeLengthCounts[lengthIndex];
+                var firstCode = _firstCodes[lengthIndex];
+                var firstValue = _firstValues[lengthIndex];
+                for (var index = 0; index < count; index++)
+                {
+                    var symbol = _values[firstValue + index];
+                    var category = isAc ? symbol & 15 : symbol;
+                    var length = codeLength + category;
+                    var prefix = (firstCode + index) << (lookaheadBits - codeLength);
+                    var symbolBits = isAc ? symbol << 4 : 0;
+                    if (length > lookaheadBits)
+                    {
+                        if (isAc)
+                        {
+                            // A zero length indicates that the symbol fits but its amplitude does not.
+                            codes.AsSpan(prefix, 1 << (lookaheadBits - codeLength)).Fill((codeLength << 12) | symbolBits);
+                        }
+                        continue;
+                    }
+
+                    var suffixCount = 1 << (lookaheadBits - length);
+                    for (var amplitude = 0; amplitude < 1 << category; amplitude++, prefix += suffixCount)
+                    {
+                        var value = category == 0 ? 0 : ExtendMagnitude(amplitude, category);
+                        codes.AsSpan(prefix, suffixCount).Fill((value << valueShift) | symbolBits | length);
+                    }
+                }
+            }
+
+            return codes;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int DecodeSequentialAc(JpegEntropyBitReader reader, int[] codes, int index, ref ulong bits,
+            ref int available, out int next)
+        {
+            if (available >= SequentialAcLookaheadBits)
+            {
+                var prefix = (int)(bits >> (64 - SequentialAcLookaheadBits));
+                var entry = codes[prefix];
+                var length = entry & 15;
+                if (length != 0)
+                {
+                    // A coefficient at position 63 ends the block without an EOB code.
+                    var run = (entry >> 8) & 15;
+                    next = index + run < 63 ? codes[SequentialAcPrefixes + prefix] : 0;
+                    length += next & 15;
+                    bits <<= length;
+                    available -= length;
+                    return entry >> 4;
+                }
+            }
+
+            next = 0;
+            return DecodeBufferedAcSlow(reader, codes, ref bits, ref available);
+        }
+
+        private int DecodeBufferedAcSlow(JpegEntropyBitReader reader, int[] codes, ref ulong bits, ref int available)
+        {
+            reader.SetBufferedBits(bits, available);
+            var entry = reader.TryPeekBits(SequentialAcLookaheadBits, out var prefix) ? codes[prefix] : 0;
+            var length = entry & 15;
+            int result;
+            if (length != 0)
+            {
+                reader.SkipBits(length);
+                result = entry >> 4;
+            }
+            else
+            {
+                result = DecodeSequentialAcSlow(reader, entry);
+            }
+
+            bits = reader.BufferedBits;
+            available = reader.BufferedBitCount;
             return result;
         }
+
+        private int DecodeSequentialAcSlow(JpegEntropyBitReader reader, int entry)
+        {
+            int symbol;
+            if (entry != 0)
+            {
+                reader.SkipBits(entry >> 12);
+                symbol = (entry >> 4) & 255;
+            }
+            else
+            {
+                symbol = Decode(reader);
+            }
+
+            var category = symbol & 15;
+            return category == 0 ? symbol : (ExtendMagnitude(reader.ReadBits(category), category) << 8) | symbol;
+        }
+
+        private int DecodeLongLosslessDifference(JpegEntropyBitReader reader, int samplePrecision)
+        {
+            var category = Decode(reader);
+            if (category > samplePrecision + 1)
+            {
+                throw JpegMarkerReader.CreateException($"JPEG lossless scan category {category} is outside the supported range.");
+            }
+
+            if (category == 0 || category == 16)
+            {
+                return category == 0 ? 0 : 1 << 15;
+            }
+
+            var amplitude = reader.ReadBits(category);
+            return ExtendMagnitude(amplitude, category);
+        }
+
+        private static int ExtendMagnitude(int amplitude, int category) =>
+            amplitude < 1 << (category - 1) ? amplitude - ((1 << category) - 1) : amplitude;
+
+        private static void MoveDown(Span<int> heap, int count, long[] frequencies, int parent, int symbol)
+        {
+            for (var child = parent * 2 + 1; child < count; child = parent * 2 + 1)
+            {
+                if (child + 1 < count && ComesFirst(frequencies, heap[child + 1], heap[child]))
+                {
+                    child++;
+                }
+
+                if (!ComesFirst(frequencies, heap[child], symbol))
+                {
+                    break;
+                }
+
+                heap[parent] = heap[child];
+                parent = child;
+            }
+
+            heap[parent] = symbol;
+        }
+
+        private static bool ComesFirst(long[] frequencies, int first, int second) =>
+            frequencies[first] < frequencies[second] || (frequencies[first] == frequencies[second] && first > second);
 
         private static int IncrementCodeSize(int[] codeSizes, int[] others, int symbol)
         {

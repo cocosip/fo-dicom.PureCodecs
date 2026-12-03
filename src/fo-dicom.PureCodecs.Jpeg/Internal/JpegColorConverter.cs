@@ -1,4 +1,6 @@
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 {
@@ -15,7 +17,45 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
         private const int BgbCrScale = 5329;
         private const int ColorScaleBits = 16;
         private const int ColorHalf = 1 << (ColorScaleBits - 1);
-        private const int CbCrOffset = 128 << ColorScaleBits;
+        private static readonly long[] RedGreenDifferences = CreateRgbDifferences(red: true);
+        private static readonly long[] BlueGreenDifferences = CreateRgbDifferences(red: false);
+        private static readonly byte[] RedSamples = CreateColorSamples(1.402);
+        private static readonly byte[] BlueSamples = CreateColorSamples(1.772);
+        private static readonly byte[] GreenSamples;
+        private static readonly ushort[] GreenOffsets;
+
+        static JpegColorConverter()
+        {
+            // Most chroma pairs index the same saturation ramp at different starting offsets.
+            var samples = new System.Collections.Generic.List<byte>(1280);
+            for (var value = -256; value < 512; value++)
+            {
+                samples.Add((byte)Math.Max(0, Math.Min(255, value)));
+            }
+
+            GreenOffsets = new ushort[256 * 256];
+            for (var cb = 0; cb < 256; cb++)
+            {
+                for (var cr = 0; cr < 256; cr++)
+                {
+                    var delta = -0.344136 * (cb - 128) - 0.714136 * (cr - 128);
+                    var offset = 256 + (int)Math.Floor(delta + 0.5);
+                    if (Math.Abs(delta + 0.5 - Math.Round(delta + 0.5)) < 1e-10)
+                    {
+                        // Evaluate half-integer boundaries in the original floating-point operation order.
+                        offset = samples.Count;
+                        for (var y = 0; y < 256; y++)
+                        {
+                            samples.Add(Clamp(y - 0.344136 * (cb - 128) - 0.714136 * (cr - 128)));
+                        }
+                    }
+
+                    GreenOffsets[(cb << 8) | cr] = (ushort)offset;
+                }
+            }
+
+            GreenSamples = samples.ToArray();
+        }
 
         public static byte[] RgbToYbrFull(byte[] rgb)
         {
@@ -30,17 +70,40 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             }
 
             var ybr = new byte[rgb.Length];
+            ref var input = ref MemoryMarshal.GetReference(rgb.AsSpan());
+            ref var output = ref MemoryMarshal.GetReference(ybr.AsSpan());
+            ref var redTable = ref RedGreenDifferences[255];
+            ref var blueTable = ref BlueGreenDifferences[255];
             for (var index = 0; index < rgb.Length; index += 3)
             {
-                var red = rgb[index];
-                var green = rgb[index + 1];
-                var blue = rgb[index + 2];
-                ybr[index] = (byte)((RgbYScale * red + GbgYScale * green + BgbYScale * blue + ColorHalf) >> ColorScaleBits);
-                ybr[index + 1] = (byte)((-RgbCbScale * red - GbgCbScale * green + BgbCbScale * blue + CbCrOffset + ColorHalf - 1) >> ColorScaleBits);
-                ybr[index + 2] = (byte)((RgbCrScale * red - GbgCrScale * green - BgbCrScale * blue + CbCrOffset + ColorHalf - 1) >> ColorScaleBits);
+                var red = Unsafe.Add(ref input, index);
+                var green = Unsafe.Add(ref input, index + 1);
+                var blue = Unsafe.Add(ref input, index + 2);
+                var sums = Unsafe.Add(ref redTable, red - green) + Unsafe.Add(ref blueTable, blue - green);
+                Unsafe.Add(ref output, index) = unchecked((byte)(green + (sums >> ColorScaleBits)));
+                Unsafe.Add(ref output, index + 1) = unchecked((byte)(sums >> 32));
+                Unsafe.Add(ref output, index + 2) = unchecked((byte)(sums >> 41));
             }
 
             return ybr;
+        }
+
+        private static long[] CreateRgbDifferences(bool red)
+        {
+            var table = new long[511];
+            for (var delta = -255; delta <= 255; delta++)
+            {
+                // Y is green plus a 16-bit fixed-point correction. Its bias of 256 vanishes in the output byte.
+                var y = red ? RgbYScale * delta + (256 << ColorScaleBits) + ColorHalf : BgbYScale * delta;
+                // Blue contributes exactly half of B-G to Cb, and red exactly half of R-G to Cr.
+                // Round the other contribution to half units first, preserving the original half-step tie rule.
+                var cb = red ? 256 + ((-RgbCbScale * delta + ColorHalf - 1) >> 15) : delta;
+                var cr = red ? delta : 256 + ((-BgbCrScale * delta + ColorHalf - 1) >> 15);
+                // Combined chroma entries fit in nine bits each even when a single contribution is negative.
+                table[delta + 255] = y + ((long)cb << 31) + ((long)cr << 40);
+            }
+
+            return table;
         }
 
         public static byte[] YbrFullToRgb(byte[] ybr)
@@ -229,13 +292,45 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             return planar;
         }
 
-        private static void WriteRgb(byte y, byte cb, byte cr, byte[] rgb, int offset)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void WriteRgb(byte y, byte cb, byte cr, byte[] rgb, int offset) =>
+            WriteRgb(y, (cb << 8) | cr, rgb, offset);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void WriteRgb(int y, int chroma, byte[] rgb, int offset)
         {
-            var cB = cb - 128;
-            var cR = cr - 128;
-            rgb[offset] = Clamp(y + 1.402 * cR);
-            rgb[offset + 1] = Clamp(y - 0.344136 * cB - 0.714136 * cR);
-            rgb[offset + 2] = Clamp(y + 1.772 * cB);
+            var pixel = PackRgb(y, chroma);
+            rgb[offset] = (byte)pixel;
+            rgb[offset + 1] = (byte)(pixel >> 8);
+            rgb[offset + 2] = (byte)(pixel >> 16);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static uint PackRgb(int y, int chroma)
+        {
+            var row = y << 8;
+            var red = RedSamples[row | (chroma & 255)];
+            var green = GreenSamples[y + GreenOffsets[chroma]];
+            var blue = BlueSamples[row | (chroma >> 8)];
+            return (uint)(red | (green << 8) | (blue << 16));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static ulong PackRgbPair(int firstY, int firstChroma, int secondY, int secondChroma) =>
+            PackRgb(firstY, firstChroma) | ((ulong)PackRgb(secondY, secondChroma) << 24);
+
+        private static byte[] CreateColorSamples(double scale)
+        {
+            var samples = new byte[256 * 256];
+            for (var y = 0; y < 256; y++)
+            {
+                for (var chroma = 0; chroma < 256; chroma++)
+                {
+                    samples[(y << 8) | chroma] = Clamp(y + scale * (chroma - 128));
+                }
+            }
+
+            return samples;
         }
 
         private static byte Clamp(double value)

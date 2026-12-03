@@ -117,6 +117,41 @@ public sealed class JpegDicomIntegrationTests
     }
 
     [Fact]
+    public void Ybr_full_to_rgb_preserves_rounding_and_clamping()
+    {
+        byte[] midpoints = [111, 78, 178, 110, 78, 178, 230, 3, 128, 23, 253, 128];
+        var pixels = new byte[midpoints.Length + 3 * 256 * 256 * 3];
+        midpoints.CopyTo(pixels, 0);
+        var offset = midpoints.Length;
+        foreach (var y in new byte[] { 0, 128, 255 })
+        {
+            for (var cb = 0; cb < 256; cb++)
+            {
+                for (var cr = 0; cr < 256; cr++)
+                {
+                    pixels[offset++] = y;
+                    pixels[offset++] = (byte)cb;
+                    pixels[offset++] = (byte)cr;
+                }
+            }
+        }
+        var expected = new byte[pixels.Length];
+        for (var index = 0; index < pixels.Length; index += 3)
+        {
+            var y = pixels[index];
+            var cb = pixels[index + 1] - 128;
+            var cr = pixels[index + 2] - 128;
+            expected[index] = Clamp(y + 1.402 * cr);
+            expected[index + 1] = Clamp(y - 0.344136 * cb - 0.714136 * cr);
+            expected[index + 2] = Clamp(y + 1.772 * cb);
+        }
+
+        Assert.Equal(expected, JpegColorConverter.YbrFullToRgb(pixels));
+
+        static byte Clamp(double value) => (byte)Math.Clamp(Math.Round(value, MidpointRounding.AwayFromZero), 0, 255);
+    }
+
+    [Fact]
     public void Rgb_to_ybr_full_uses_native_fixed_point_rounding()
     {
         var ybr = JpegColorConverter.RgbToYbrFull(new byte[] { 0, 0, 7 });

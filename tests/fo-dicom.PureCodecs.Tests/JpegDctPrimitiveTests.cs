@@ -6,6 +6,28 @@ namespace FellowOakDicom.PureCodecs.Tests;
 
 public sealed class JpegDctPrimitiveTests
 {
+    [Theory]
+    [InlineData(3)]
+    [InlineData(16)]
+    [InlineData(33)]
+    [InlineData(65)]
+    public void Sample_packing_preserves_unsigned_values_and_scalar_tail(int length)
+    {
+        var bytes = new byte[length];
+        var words = new ushort[length];
+        for (var index = 0; index < length; index++)
+        {
+            bytes[index] = (byte)(255 - index * 19);
+            words[index] = (ushort)(65535 - index * 2003);
+        }
+
+        var widenedBytes = JpegSamplePacking.WidenSamples(bytes);
+        var widenedWords = JpegSamplePacking.WidenSamples(words);
+        Assert.Equal(Array.ConvertAll(bytes, sample => (int)sample), widenedBytes);
+        Assert.Equal(Array.ConvertAll(words, sample => (int)sample), widenedWords);
+        Assert.Equal(words, JpegSamplePacking.PackWide(widenedWords, length));
+    }
+
     [Fact]
     public void Block_stores_8_by_8_coefficients()
     {
@@ -65,6 +87,52 @@ public sealed class JpegDctPrimitiveTests
     }
 
     [Fact]
+    public void Reciprocal_quantization_matches_division_around_half_steps()
+    {
+        var coefficients = new int[64];
+        var block = new JpegBlock8x8();
+        var zigzag = new int[64];
+        var vectorWorkspace = new int[64];
+        var vectorZigzag = new int[64];
+        var divisors = new int[64];
+        for (var firstDivisor = 1; firstDivisor <= 256; firstDivisor += 64)
+        {
+            for (var index = 0; index < divisors.Length; index++)
+            {
+                divisors[index] = Math.Min(firstDivisor + index, 255);
+            }
+
+            var table = new JpegQuantizationTable(divisors);
+            foreach (var magnitude in new[] { 0, 131072, (1 << 20) - 1, (1 << 20) + 2040 })
+            {
+                for (var adjustment = -1; adjustment <= 1; adjustment++)
+                {
+                    for (var index = 0; index < coefficients.Length; index++)
+                    {
+                        var divisor = divisors[index] * 8;
+                        var nearHalf = magnitude / divisor * divisor + divisor / 2 + adjustment;
+                        coefficients[index] = (index & 1) == 0 ? nearHalf : -nearHalf;
+                        block[index] = coefficients[index];
+                    }
+
+                    table.QuantizeNativeToZigZag(coefficients, zigzag);
+                    if (magnitude <= 131072)
+                    {
+                        table.QuantizeNativeToZigZag(coefficients, vectorZigzag, vectorWorkspace);
+                        Assert.Equal(zigzag, vectorZigzag);
+                    }
+
+                    var expected = JpegZigZag.ToZigZag(table.QuantizeNativeIntegerDct(block));
+                    for (var index = 0; index < expected.Length; index++)
+                    {
+                        Assert.Equal((int)expected[index], zigzag[index]);
+                    }
+                }
+            }
+        }
+    }
+
+    [Fact]
     public void Zigzag_round_trip_preserves_coefficients()
     {
         var block = new JpegBlock8x8();
@@ -101,6 +169,36 @@ public sealed class JpegDctPrimitiveTests
         }
     }
 
+    [Theory]
+    [InlineData(8)]
+    [InlineData(12)]
+    public void Forward_integer_dct_matches_scalar_at_precision_extremes(int precision)
+    {
+        var midpoint = 1 << (precision - 1);
+        var data = new int[64];
+        var scratch = new int[64];
+        var expected = new long[64];
+        var fallback = new long[64];
+        var random = new Random(312);
+        for (var iteration = 0; iteration < 512; iteration++)
+        {
+            for (var index = 0; index < data.Length; index++)
+            {
+                data[index] = iteration % 2 == 0
+                    ? random.Next(-midpoint, midpoint)
+                    : random.Next(2) == 0 ? -midpoint : midpoint - 1;
+                expected[index] = data[index];
+            }
+
+            JpegNativeIntegerDct.ForwardInPlace(expected, precision);
+            JpegNativeIntegerDct.ForwardSamples(data, scratch, fallback, precision);
+            for (var index = 0; index < data.Length; index++)
+            {
+                Assert.Equal(expected[index], data[index]);
+            }
+        }
+    }
+
     [Fact]
     public void Inverse_dct_reconstructs_known_block_with_tolerance()
     {
@@ -119,6 +217,115 @@ public sealed class JpegDctPrimitiveTests
         for (var index = 0; index < JpegBlock8x8.CoefficientCount; index++)
         {
             Assert.Equal(samples[index], reconstructed[index], tolerance: 0.0001);
+        }
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(12)]
+    public void Sparse_integer_inverse_matches_full_transform(int precision)
+    {
+        if (!JpegDct.CanUseIntegerInverse)
+        {
+            return;
+        }
+
+        var random = new Random(312);
+        foreach (var rows in new[] { 1, 2, 4, 8 })
+        {
+            foreach (var columns in new[] { 1, 2, 4, 8 })
+            {
+                for (var iteration = 0; iteration < 16; iteration++)
+                {
+                    var coefficients = new int[64];
+                    for (var row = 0; row < rows; row++)
+                    {
+                        for (var column = 0; column < columns; column++)
+                        {
+                            coefficients[row * 8 + column] = random.Next(-500, 501);
+                        }
+                    }
+
+                    var expected = (int[])coefficients.Clone();
+                    JpegDct.InverseSequentialIntegerInto(expected, precision, 8, 8);
+                    JpegDct.InverseSequentialIntegerInto(coefficients, precision, columns, rows);
+                    Assert.Equal(expected, coefficients);
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(12)]
+    public void Integer_inverse_matches_reference_at_each_output_coordinate(int precision)
+    {
+        if (!JpegDct.CanUseIntegerInverse)
+        {
+            return;
+        }
+
+        var random = new Random(441);
+        var maximum = (1 << precision) - 1;
+        var midpoint = 1 << (precision - 1);
+        foreach (var columns in new[] { 1, 2, 4, 8 })
+        {
+            for (var iteration = 0; iteration < 64; iteration++)
+            {
+                var coefficients = new JpegBlock8x8();
+                var spatial = new JpegBlock8x8();
+                var data = new int[64];
+                for (var row = 0; row < 8; row++)
+                {
+                    for (var column = 0; column < columns; column++)
+                    {
+                        var index = row * 8 + column;
+                        data[index] = random.Next(-500, 501);
+                        coefficients[index] = data[index];
+                    }
+                }
+
+                JpegDct.InverseSequentialInto(coefficients, spatial, new double[64], precision);
+                JpegDct.InverseSequentialIntegerInto(data, precision, columns, 8);
+                for (var index = 0; index < data.Length; index++)
+                {
+                    var expected = Math.Clamp((int)Math.Floor(spatial[index] + midpoint + 0.5), 0, maximum);
+                    Assert.Equal(expected, data[index]);
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(8, 1)]
+    [InlineData(8, 2)]
+    [InlineData(12, 1)]
+    [InlineData(12, 2)]
+    public void Integer_inverse_writes_a_strided_block_without_touching_its_neighbors(int precision, int verticalFrequencies)
+    {
+        if (!JpegDct.CanUseIntegerInverse)
+        {
+            return;
+        }
+
+        const int stride = 13;
+        const int offset = 15;
+        var coefficients = new int[64];
+        coefficients[0] = -25;
+        coefficients[1] = 73;
+        coefficients[8] = verticalFrequencies == 2 ? -42 : 0;
+        var expected = (int[])coefficients.Clone();
+        JpegDct.InverseSequentialIntegerInto(expected, precision, 8, 8);
+        var destination = new int[10 * stride];
+        Array.Fill(destination, -1);
+
+        JpegDct.InverseSequentialIntegerInto(coefficients, precision, 2, verticalFrequencies, destination, offset, stride);
+
+        for (var index = 0; index < destination.Length; index++)
+        {
+            var relative = index - offset;
+            var inside = relative >= 0 && relative / stride < 8 && relative % stride < 8;
+            Assert.Equal(inside ? expected[relative / stride * 8 + relative % stride] : -1, destination[index]);
         }
     }
 

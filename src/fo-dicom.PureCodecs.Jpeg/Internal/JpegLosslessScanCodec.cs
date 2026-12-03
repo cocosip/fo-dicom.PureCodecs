@@ -1,4 +1,6 @@
 using System;
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using FellowOakDicom.Imaging.Codec;
 
 namespace FellowOakDicom.PureCodecs.Jpeg.Internal
@@ -22,36 +24,71 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             return CreateDefaultHuffmanTable();
         }
 
-        internal static JpegHuffmanTable CreateOptimalHuffmanTableForFrame(
+        internal static byte[] EncodeWithOptimalTable(
             int[] samples,
             int width,
             int height,
             int componentCount,
             int samplePrecision,
-            int selectionValue)
+            int selectionValue,
+            out JpegHuffmanTable table)
         {
-            ValidateShape(samples, width, height, samplePrecision, width * height * componentCount);
+            var sampleCount = width * height * componentCount;
+            ValidateShape(samples, width, height, samplePrecision, sampleCount);
             ValidateComponentCount(componentCount);
 
-            var frequencies = new int[256];
-            for (var y = 0; y < height; y++)
+            var amplitudes = ArrayPool<int>.Shared.Rent(sampleCount);
+            try
             {
-                for (var x = 0; x < width; x++)
+                var frequencies = new int[256];
+                var stride = width * componentCount;
+                var midpoint = 1 << (samplePrecision - 1);
+                var maximum = (midpoint << 1) - 1;
+                var wrapDifference = samplePrecision == 16;
+                var index = 0;
+                for (var row = 0; row < height; row++)
                 {
-                    for (var component = 0; component < componentCount; component++)
+                    for (var column = 0; column < stride; column++, index++)
                     {
-                        var index = GetInterleavedIndex(width, componentCount, x, y, component);
                         var sample = samples[index];
-                        ValidateSample(sample, samplePrecision);
+                        if ((uint)sample > (uint)maximum)
+                        {
+                            ValidateSample(sample, samplePrecision);
+                        }
 
-                        var prediction = PredictInterleaved(samples, width, componentCount, x, y, component, samplePrecision, selectionValue);
-                        var difference = NormalizeDifferenceForEntropy(sample - prediction, samplePrecision);
-                        frequencies[GetCategory(difference)]++;
+                        var prediction = PredictWithoutRestarts(samples, index, stride, componentCount, row == 0,
+                            column < componentCount, midpoint, selectionValue);
+                        var difference = sample - prediction;
+                        if (wrapDifference)
+                        {
+                            difference = unchecked((short)difference);
+                        }
+
+                        var category = GetCategory(difference);
+                        frequencies[category]++;
+                        amplitudes[index] = (EncodeMagnitude(difference, category) << 5) | category;
                     }
                 }
-            }
 
-            return JpegHuffmanTable.CreateOptimal(frequencies);
+                table = JpegHuffmanTable.CreateOptimal(frequencies);
+                var writer = new JpegEntropyBitWriter();
+                for (index = 0; index < sampleCount; index++)
+                {
+                    var amplitude = amplitudes[index];
+                    var category = amplitude & 31;
+                    table.Encode(writer, category);
+                    if (category > 0 && category != 16)
+                    {
+                        writer.WriteBits(amplitude >> 5, category);
+                    }
+                }
+
+                return writer.ToArray();
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(amplitudes);
+            }
         }
 
         public static JpegLosslessScanCodec Create(JpegHuffmanTable table)
@@ -167,7 +204,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             }
 
             return DecodeInterleavedComponents(
-                encoded,
+                new ArraySegment<byte>(encoded ?? throw new ArgumentNullException(nameof(encoded))),
                 width,
                 height,
                 componentCount,
@@ -180,7 +217,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
         }
 
         internal static int[] DecodeInterleavedComponents(
-            byte[] encoded,
+            ArraySegment<byte> encoded,
             int width,
             int height,
             int frameComponentCount,
@@ -191,11 +228,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             int[] samples,
             int restartInterval)
         {
-            if (encoded == null)
-            {
-                throw new ArgumentNullException(nameof(encoded));
-            }
-
             if (samples == null)
             {
                 throw new ArgumentNullException(nameof(samples));
@@ -237,7 +269,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 throw CreateException($"JPEG lossless scan sample workspace {samples.Length} is smaller than expected length {sampleCount}.");
             }
 
-            var reader = new JpegEntropyBitReader(encoded);
+            var reader = new JpegEntropyBitReader(encoded, readAhead: restartInterval == 0);
+            if (restartInterval == 0)
+            {
+                DecodeWithoutRestarts(reader, width, height, frameComponentCount, componentIndices, huffmanTables,
+                    samplePrecision, selectionValue, samples);
+                return samples;
+            }
+
             var mcuCount = width * height;
             var mcuIndex = 0;
             var restartIndex = 0;
@@ -249,17 +288,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                     for (var scanComponent = 0; scanComponent < componentIndices.Length; scanComponent++)
                     {
                         var component = componentIndices[scanComponent];
-                        var category = huffmanTables[scanComponent].Decode(reader);
-                        if (category < 0 || category > samplePrecision + 1)
-                        {
-                            throw CreateException($"JPEG lossless scan category {category} is outside the supported range.");
-                        }
-
-                        var difference = category == 0
-                            ? 0
-                            : category == 16
-                                ? 1 << 15
-                                : DecodeMagnitude(reader.ReadBits(category), category);
+                        var difference = huffmanTables[scanComponent].DecodeLosslessDifference(reader, samplePrecision);
                         var prediction = PredictInterleaved(
                             samples,
                             width,
@@ -306,6 +335,158 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             return samples;
         }
 
+        private static void DecodeWithoutRestarts(JpegEntropyBitReader reader, int width, int height, int componentCount,
+            int[] componentIndices, JpegHuffmanTable[] huffmanTables, int precision, int selectionValue, int[] samples)
+        {
+            if (componentCount == 1 && componentIndices.Length == 1 && (selectionValue == 1 || selectionValue == 2))
+            {
+                DecodeMonochrome(reader, huffmanTables[0], samples, width, height, precision, selectionValue);
+                return;
+            }
+
+            var stride = width * componentCount;
+            var midpoint = 1 << (precision - 1);
+            var maximum = (midpoint << 1) - 1;
+            var differences = new int[]?[huffmanTables.Length];
+            for (var index = 0; index < differences.Length; index++)
+            {
+                differences[index] = huffmanTables[index].GetLosslessDifferences(precision);
+            }
+
+            if (componentCount == 3 && componentIndices.Length == 3 && (selectionValue == 1 || selectionValue == 2)
+                && componentIndices[0] == 0 && componentIndices[1] == 1 && componentIndices[2] == 2)
+            {
+                DecodeRgb(reader, huffmanTables, differences, samples, stride, height, precision, selectionValue);
+                return;
+            }
+
+            var offset = 0;
+            for (var row = 0; row < height; row++)
+            {
+                for (var column = 0; column < width; column++, offset += componentCount)
+                {
+                    for (var scanComponent = 0; scanComponent < componentIndices.Length; scanComponent++)
+                    {
+                        var index = offset + componentIndices[scanComponent];
+                        var prediction = PredictWithoutRestarts(samples, index, stride, componentCount, row == 0,
+                            column == 0, midpoint, selectionValue);
+                        var difference = huffmanTables[scanComponent].DecodeLosslessDifference(reader, precision, differences[scanComponent]);
+                        samples[index] = ReconstructSample(prediction + difference, precision, maximum);
+                    }
+                }
+            }
+        }
+
+        private static void DecodeRgb(JpegEntropyBitReader reader, JpegHuffmanTable[] tables, int[]?[] differences,
+            int[] samples, int stride, int height, int precision, int selectionValue)
+        {
+            var firstTable = tables[0];
+            var secondTable = tables[1];
+            var thirdTable = tables[2];
+            var firstDifferences = differences[0];
+            var secondDifferences = differences[1];
+            var thirdDifferences = differences[2];
+            var first = 1 << (precision - 1);
+            var second = first;
+            var third = first;
+            var maximum = (first << 1) - 1;
+            for (var row = 0; row < height; row++)
+            {
+                var start = row * stride;
+                if (row != 0)
+                {
+                    var previous = start - stride;
+                    first = samples[previous];
+                    second = samples[previous + 1];
+                    third = samples[previous + 2];
+                }
+
+                var end = start + stride;
+                var above = row != 0 && selectionValue == 2;
+                for (var index = start; index < end; index += 3)
+                {
+                    if (above)
+                    {
+                        var previous = index - stride;
+                        first = samples[previous];
+                        second = samples[previous + 1];
+                        third = samples[previous + 2];
+                    }
+
+                    first = ReconstructSample(first + firstTable.DecodeLosslessDifference(reader, precision, firstDifferences), precision, maximum);
+                    second = ReconstructSample(second + secondTable.DecodeLosslessDifference(reader, precision, secondDifferences), precision, maximum);
+                    third = ReconstructSample(third + thirdTable.DecodeLosslessDifference(reader, precision, thirdDifferences), precision, maximum);
+                    samples[index] = first;
+                    samples[index + 1] = second;
+                    samples[index + 2] = third;
+                }
+            }
+        }
+
+        private static void DecodeMonochrome(JpegEntropyBitReader reader, JpegHuffmanTable table, int[] samples,
+            int width, int height, int precision, int selectionValue)
+        {
+            var differences = table.GetLosslessDifferences(precision);
+            var midpoint = 1 << (precision - 1);
+            var maximum = (midpoint << 1) - 1;
+            var previousRowStart = midpoint;
+            for (var row = 0; row < height; row++)
+            {
+                var start = row * width;
+                var end = start + width;
+                var sample = ReconstructSample(previousRowStart + table.DecodeLosslessDifference(reader, precision, differences), precision, maximum);
+                samples[start] = sample;
+                previousRowStart = sample;
+                if (row == 0 || selectionValue == 1)
+                {
+                    for (var index = start + 1; index < end; index++)
+                    {
+                        sample = ReconstructSample(sample + table.DecodeLosslessDifference(reader, precision, differences), precision, maximum);
+                        samples[index] = sample;
+                    }
+                }
+                else
+                {
+                    for (var index = start + 1; index < end; index++)
+                    {
+                        var prediction = samples[index - width];
+                        samples[index] = ReconstructSample(prediction + table.DecodeLosslessDifference(reader, precision, differences), precision, maximum);
+                    }
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int ReconstructSample(int sample, int precision, int maximum)
+        {
+            if ((uint)sample > (uint)maximum)
+            {
+                sample = NormalizeSample(sample, precision);
+                ValidateSample(sample, precision);
+            }
+
+            return sample;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int PredictWithoutRestarts(int[] samples, int index, int stride, int componentCount,
+            bool firstRow, bool firstColumn, int midpoint, int selectionValue)
+        {
+            if (firstColumn)
+            {
+                return firstRow ? midpoint : samples[index - stride];
+            }
+
+            var left = samples[index - componentCount];
+            if (firstRow || selectionValue == 1)
+            {
+                return left;
+            }
+
+            return JpegLosslessPredictor.Predict(selectionValue, left, samples[index - stride],
+                samples[index - stride - componentCount]);
+        }
+
         private static JpegHuffmanTable CreateDefaultHuffmanTable()
         {
             var counts = new byte[16];
@@ -339,23 +520,25 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 return 1 << (samplePrecision - 1);
             }
 
-            var left = hasLeft ? samples[GetInterleavedIndex(width, componentCount, x - 1, y, component)] : 0;
-            if (!hasAbove)
+            var sampleIndex = mcuIndex * componentCount + component;
+            if (hasLeft && (!hasAbove || selectionValue == 1))
             {
-                return left;
+                return samples[sampleIndex - componentCount];
             }
 
-            var above = samples[GetInterleavedIndex(width, componentCount, x, y - 1, component)];
-            if (!hasLeft)
+            var aboveIndex = sampleIndex - width * componentCount;
+            var above = samples[aboveIndex];
+            if (!hasLeft || selectionValue == 2)
             {
                 return above;
             }
 
-            var hasUpperLeft = x > 0 && y > 0 && mcuIndex - width - 1 >= restartStartMcu;
+            var left = samples[sampleIndex - componentCount];
+            var hasUpperLeft = mcuIndex - width - 1 >= restartStartMcu;
             var upperLeft = hasUpperLeft
-                ? samples[GetInterleavedIndex(width, componentCount, x - 1, y - 1, component)]
+                ? samples[aboveIndex - componentCount]
                 : 0;
-            return JpegLosslessPredictor.PredictSample(selectionValue, samplePrecision, x, y, left, above, upperLeft);
+            return JpegLosslessPredictor.Predict(selectionValue, left, above, upperLeft);
         }
 
         private static int GetInterleavedIndex(int width, int componentCount, int x, int y, int component)
@@ -392,17 +575,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             }
 
             return difference + ((1 << category) - 1);
-        }
-
-        private static int DecodeMagnitude(int encoded, int category)
-        {
-            var threshold = 1 << (category - 1);
-            if (encoded >= threshold)
-            {
-                return encoded;
-            }
-
-            return encoded - ((1 << category) - 1);
         }
 
         private static int NormalizeSample(int sample, int samplePrecision)

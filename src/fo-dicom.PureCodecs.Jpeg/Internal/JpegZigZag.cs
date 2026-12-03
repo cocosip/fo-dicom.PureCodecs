@@ -16,6 +16,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             53, 60, 61, 54, 47, 55, 62, 63,
         };
 
+        internal static ReadOnlySpan<int> CoefficientOrder => Order;
+
         public static double[] ToZigZag(JpegBlock8x8 block)
         {
             if (block == null)

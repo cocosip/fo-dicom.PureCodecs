@@ -250,10 +250,14 @@ internal static class InteropValidationProgram
             metrics,
             () =>
             {
+                TraceJpegBaselineCall(definition, fixturePath, "pure-encode", "start");
                 var compressed = Encode(source, definition.Syntax, pureCodec, CreatePureEncodeParameters(definition, pureCodec));
+                TraceJpegBaselineCall(definition, fixturePath, "native-decode", "start");
                 var decoded = Decode(compressed, nativeCodec, CreateNativeParameters(definition, nativeCodec));
+                TraceJpegBaselineCall(definition, fixturePath, "native-decode", "returned");
                 AssertDecoded(source, compressed, decoded, definition, "pure-to-native", fixturePath);
             });
+
     }
 
     private static void ValidateNativeEncodePureDecode(
@@ -273,10 +277,21 @@ internal static class InteropValidationProgram
             metrics,
             () =>
             {
+                TraceJpegBaselineCall(definition, fixturePath, "native-encode", "start");
                 var compressed = Encode(source, definition.Syntax, nativeCodec, CreateNativeParameters(definition, nativeCodec));
+                TraceJpegBaselineCall(definition, fixturePath, "pure-decode", "start");
                 var decoded = Decode(compressed, pureCodec, pureCodec.GetDefaultParameters());
+                TraceJpegBaselineCall(definition, fixturePath, "pure-decode", "returned");
                 AssertDecoded(source, compressed, decoded, definition, "native-to-pure", fixturePath);
             });
+    }
+
+    private static void TraceJpegBaselineCall(CodecDefinition definition, string fixturePath, string operation, string state)
+    {
+        if (definition.Syntax == DicomTransferSyntax.JPEGProcess1)
+        {
+            Console.WriteLine($"INTEROP|call|fixture={Path.GetFileName(fixturePath)}|format={definition.Key}|operation={operation}|state={state}");
+        }
     }
 
     private static void ValidateCompleteDataset(

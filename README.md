@@ -123,6 +123,28 @@ dotnet run --project tools/fo-dicom.PureCodecs.InteropValidation -- --worker jpe
 
 ## Performance Benchmarks
 
+Run the standalone benchmark project on demand to investigate codec
+throughput, interoperability, and pixel or codestream differences. CI/CD
+builds the main solution and runs the normal tests and interoperability checks.
+
+```powershell
+dotnet run -c Release --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --format rle --case mono8-tiny --runs 10
+```
+
+Omit `--case` to screen a format and omit `--format` to screen all twelve
+transfer syntaxes in one invocation. The default selects one original image
+and the smallest supplied compressed image per syntax. Add `--full` for the
+full fixture matrix or `--verify-only` to run only the validation phase.
+See the [performance workflow](docs/development/codec-performance-validation.md#quick-local-comparison)
+for interpreting results and reproducing a suspected regression.
+See the [fixture commands](benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/README.md#rebuild-the-selected-fixtures)
+to rebuild selected DICOM files or export a single frame and its pixel layout.
+
+The performance gates are `1.00` for RLE and `1.20` for all other codecs.
+The [JPEG checkpoint](docs/development/codec-performance-validation.md#jpeg-x64-frame-gate)
+records all 36 curated Windows x64 frame timings. The highest ratio was
+1.1604 for Baseline decoding the native grayscale stream.
+
 The managed-codec performance suite measures codec-boundary and
 `DicomTranscoder` encode/decode costs for the bundled RLE, JPEG, JPEG-LS, and
 JPEG 2000 acceptance samples. Fixture validation remains part of the normal

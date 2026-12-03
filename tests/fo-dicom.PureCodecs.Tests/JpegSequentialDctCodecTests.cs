@@ -52,6 +52,57 @@ public sealed class JpegSequentialDctCodecTests
         Assert.NotEqual(uniformDhtSize, detailedDhtSize);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Baseline_odd_width_422_uses_filtered_chroma_at_interior_columns(bool taggedRgb)
+    {
+        const int width = 17;
+        const int height = 8;
+        var source = DicomPixelData.Create(DicomPixelDataFixtures.CreateRgbInterleaved(
+            height, width, CreateConstantRgbFrame(width, height, 128)));
+        var compressed = CreateTargetPixelData(source, DicomTransferSyntax.JPEGProcess1);
+        compressed.PhotometricInterpretation = taggedRgb ? PhotometricInterpretation.Rgb : PhotometricInterpretation.YbrFull422;
+        var ybr = new byte[width * height * 3];
+        for (var pixel = 0; pixel < width * height; pixel++)
+        {
+            ybr[pixel * 3] = 128;
+            ybr[pixel * 3 + 1] = (byte)((pixel % width / 2) % 2 == 0 ? 96 : 160);
+            ybr[pixel * 3 + 2] = 128;
+        }
+
+        var frame = new JpegSequentialDctCodec(JpegSequentialProcess.Baseline)
+            .Encode(ybr, width, height, 3, quality: 95, useYbrFull422: true);
+        compressed.AddFrame(new MemoryByteBuffer(frame));
+        var pureDecoded = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
+        var nativeDecoded = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
+        var pure = new DicomJpegProcess1Codec();
+        var native = new NativeJpegProcess1Codec();
+
+        pure.Decode(compressed, pureDecoded, new FellowOakDicom.Imaging.Codec.DicomJpegParams { ConvertColorspaceToRGB = true });
+        native.Decode(compressed, nativeDecoded, new FellowOakDicom.Imaging.NativeCodec.DicomJpegParams { ConvertColorSpaceToRGB = true });
+
+        AssertWithinTolerance(nativeDecoded.GetFrame(0).Data, pureDecoded.GetFrame(0).Data, tolerance: 2);
+        Assert.InRange(pureDecoded.GetFrame(0).Data[2], 67, 75);
+    }
+
+    [Fact]
+    public void Baseline_ybr444_acceptance_stream_matches_reference_rgb_within_two_levels()
+    {
+        var fixture = ExternalFixtureCatalog.Resolve().AcceptanceFixtures
+            .Single(candidate => candidate.Name == "JPEG baseline YBR full acceptance sample");
+        var compressed = DicomPixelData.Create(DicomFile.Open(fixture.Path).Dataset);
+        var pure = new DicomJpegProcess1Codec();
+        var native = new NativeJpegProcess1Codec();
+        var pureRgb = CreateTargetPixelData(compressed, DicomTransferSyntax.ExplicitVRLittleEndian);
+        var nativeRgb = CreateTargetPixelData(compressed, DicomTransferSyntax.ExplicitVRLittleEndian);
+
+        pure.Decode(compressed, pureRgb, new FellowOakDicom.Imaging.Codec.DicomJpegParams { ConvertColorspaceToRGB = true });
+        native.Decode(compressed, nativeRgb, new FellowOakDicom.Imaging.NativeCodec.DicomJpegParams { ConvertColorSpaceToRGB = true });
+
+        AssertWithinTolerance(nativeRgb.GetFrame(0).Data, pureRgb.GetFrame(0).Data, tolerance: 2);
+    }
+
     [Fact]
     public void Baseline_decoder_rejects_missing_quantization_table()
     {
@@ -81,6 +132,46 @@ public sealed class JpegSequentialDctCodecTests
 
         Assert.All(decoded, sample => Assert.Equal(decoded[0], sample));
         Assert.True(decoded[0] > 128, "The non-zero DC coefficient should raise both MCU sample blocks above level shift.");
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(12)]
+    public void Monochrome_constant_runs_preserve_restart_predictors_and_partial_edges(int precision)
+    {
+        const int width = 51;
+        const int height = 9;
+        var quantization = new byte[65];
+        System.Array.Fill(quantization, (byte)1, 1, 64);
+        var dc = JpegHuffmanTable.Build(new byte[] { 1, 1 }, new byte[] { 0, 4 });
+        var ac = JpegHuffmanTable.Build(new byte[] { 1 }, new byte[] { 0 });
+        var writer = new JpegMarkerWriter();
+        writer.WriteStandalone(JpegMarker.SOI);
+        writer.WriteSegment(JpegMarker.DQT, quantization);
+        writer.WriteSegment(precision == 8 ? JpegMarker.SOF0 : JpegMarker.SOF1,
+            new byte[] { (byte)precision, 0, height, 0, width, 1, 1, 0x11, 0 });
+        writer.WriteSegment(JpegMarker.DHT, dc.CreateDhtPayload(0, 0));
+        writer.WriteSegment(JpegMarker.DHT, ac.CreateDhtPayload(1, 0));
+        writer.WriteSegment(JpegMarker.DRI, new byte[] { 0, 5 });
+        writer.WriteSegment(JpegMarker.SOS, new byte[] { 1, 1, 0, 0, 63, 0 });
+        // The three intervals contain five blocks at DC 8, five at DC 12 and four at DC 0.
+        writer.WriteRaw(new byte[] { 0xA0, 0x01, 0xFF, JpegMarker.RST0, 0xB0, 0x01, 0xFF, JpegMarker.RST0 + 1, 0 });
+        writer.WriteStandalone(JpegMarker.EOI);
+        var codec = new JpegSequentialDctCodec(precision == 8 ? JpegSequentialProcess.Baseline : JpegSequentialProcess.Extended);
+        var encoded = writer.ToArray();
+        var result = precision == 8
+            ? System.Array.ConvertAll(codec.Decode(encoded, width, height), value => (ushort)value)
+            : codec.Decode12Bit(encoded, width, height);
+
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var block = (y / 8) * 7 + x / 8;
+                var expected = (1 << (precision - 1)) + (block < 5 ? 1 : block < 10 ? 2 : 0);
+                Assert.Equal((ushort)expected, result[y * width + x]);
+            }
+        }
     }
 
     [Fact]

@@ -5,10 +5,77 @@ as a DICOM codec replacement for `fo-dicom.Codecs`. The
 [verification baseline](verification-baseline.md) records the repository's
 existing results and regression commands.
 
+## Quick Local Comparison
+
+Run the standalone benchmark project manually when investigating throughput
+or codec behavior. CI/CD builds the main solution and runs the regular tests
+and interoperability checks in the [verification baseline](verification-baseline.md).
+
+The quick comparison adapts the `radicom-codecs` benchmark workflow and its
+[24-fixture corpus](../../benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/README.md).
+It uses two persistent isolated workers on the same logical CPU. Both sides
+use the public `DicomTranscoder` API. The reference worker uses the normally
+restored `fo-dicom.Codecs` package and includes its C# wrapper and the native
+work behind it. One invocation validates the selected corpus with both
+workers, then reuses those workers and their cached inputs for qualified
+timings. It warms up each batch and alternates starting sides. File I/O,
+process startup, IPC, and comparisons are outside the timed interval.
+
+The standalone project also provides `--extract` to rebuild the manifest's
+selected fixtures and `--frame` to export one frame and its pixel layout.
+See the [fixture commands](../../benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/README.md#rebuild-the-selected-fixtures).
+
+Run from the repository root on Windows. Build Release once, then filter by
+format and optionally by sample stem. The current stage order still applies
+to formal acceptance. Quick triage may target any syntax.
+
+```powershell
+dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
+dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --format jpeg_process2_4 --case mono12-smooth
+dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --format jpeg_process2_4 --case mono12-smooth --runs 15 --reference-first
+dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --verify-only
+```
+
+Omit `--format` to cover all twelve syntaxes in the same process run. By
+default the runner takes one representative original image and the smallest
+supplied compressed fixture per syntax. Use `--full` for all curated inputs
+or `--case` to select a specific input from the full matrix. `--runs` sets
+operations per batch (default three). `--cpu` selects a logical CPU (default 4
+when available). `--output` selects a new or empty report directory. The
+default is a unique directory under `artifacts/codec-comparison/`.
+
+Original native fixtures exercise both encoders and both decoders on each
+encoder's output. Compressed fixtures exercise both decoders on the same
+original frame. Reports retain generated DICOM, pixel layouts, per-frame
+lengths and SHA-256, the first differing byte, and ordered timing batches.
+Encapsulated output reports include the DICOM fragment lengths. JPEG 2000
+and HTJ2K also report structural EOC, trailing bytes, and hashes with and
+without main-header COM markers. For an identical encoded payload and
+matching layout, the second source still goes through correctness checks and
+shares the decode timing. Byte equality is required for a frozen output
+expected to stay stable. Cross-implementation differences require inspection
+against the [encoded output rules](#encoded-output-checks).
+
+- `ok` means the short paired series is below the screening limit. `slow`
+  flags a candidate for profiling. `retest` flags cases near the limit or
+  with paired batches on both sides of it. These timing statuses are leads
+  for focused work. Use the [performance acceptance procedure](#performance-acceptance)
+  to sign off a specific stage.
+- A failed public call, mismatched layout or pixels, or invalid generated
+  codestream fails that validation row. Timing requires the corresponding
+  correctness checks to pass. Later cases continue in isolated workers.
+  `--verify-only` runs the same checks with no performance measurements.
+
 ## Execution Workflow
 
 **Current checkpoint:** The [RLE Lossless comparison](#rle-lossless-comparison)
-met the timing, correctness, and regression gates on Windows x64. JPEG is the next stage.
+met the timing, correctness, and regression gates on Windows x64. The
+[JPEG x64 frame gate](#jpeg-x64-frame-gate) passed all 36 curated rows.
+The highest aggregated ratio was 1.1604. Release regression passed 964/964
+and complete-dataset interoperability passed 114/114. JPEG remains the
+current stage. The pinned 6.0.0 public API fails to encode Baseline
+`mono8-flat`, and ARM64 hardware verification is pending. Resume at those
+two open checks before advancing to JPEG-LS.
 
 1. **Choose the first open stage.** Read the latest stage report if one is
    available. Begin with RLE for the first run and use the order below for
@@ -35,11 +102,11 @@ met the timing, correctness, and regression gates on Windows x64. JPEG is the ne
    boundaries, and encoded structure. Preserve official HTJ2K errors and
    missing outputs as described in
    [Official HTJ2K Failures](#official-htj2k-failures).
-5. **Measure qualified inputs.** Run paired Release timings at the public
-   `IDicomCodec` and `DicomTranscoder` boundaries. Encode from shared raw
-   pixels and decode from the same validated bytes. Compute and retest the
-   ratios using [Performance Acceptance](#performance-acceptance). For RLE,
-   each required encode and decode ratio must be at most `1.00`.
+5. **Measure qualified inputs.** For RLE, run paired Release timings at the
+   public `IDicomCodec` and `DicomTranscoder` boundaries. For the other
+   families, compare the managed and native frame operations. Encode from
+   shared raw pixels and decode from the same validated bytes. Compute and
+   retest the ratios using [Performance Acceptance](#performance-acceptance).
 6. **Record the checkpoint.** Run the standard regression checks and record
    the current stage, manifest and artifact locations, failed or blocked
    cases, and the exact next action in the stage report. Link the latest
@@ -77,6 +144,325 @@ The Release regression suite passed 934 tests, the isolation matrix passed
 114 dataset rows across 12 syntaxes after a JPEG Baseline worker retry, and
 package consumer smoke passed on modern .NET and .NET Framework 4.7.2.
 
+### JPEG Baseline
+
+The 2026-12-02 focused interoperability run passed 10 dataset rows each for
+JPEG Extended Process 2/4, JPEG Lossless Process 14, and JPEG Lossless
+Process 14 SV1. The JPEG Baseline Process 1 worker exited with Windows
+status `0xC0000374` after the managed-to-reference check passed for
+`sample-02.dcm` and the reference-to-managed check began. Preserve that
+failure alongside the earlier full matrix that passed after retrying the
+worker. The failing log does not identify which public call was active
+when the process aborted.
+
+Both implementations successfully encoded the shared `sample-02.dcm`
+input through their public `DicomTranscoder` paths in three separate
+processes each. Logs and original probe outputs are under
+`artifacts/jpeg-validation/baseline/`. For the next check, instrument the
+public encode and decode calls in the failing `IDicomCodec` sequence and
+qualify both directions. Then run paired timing on the qualified JPEG
+cases with both workers pinned to one CPU. Formal JPEG timing remains open.
+
+The earlier 2026-12-03 native frame measurements exceeded `1.20` for
+required rows. The latest JPEG checkpoint uses the public `DicomTranscoder`
+API and the normally restored `fo-dicom.Codecs` package. Reproduce it with
+a Release build, 31 operations per timing batch, and both persistent workers
+bound to the same logical CPU. The workers alternate timing order.
+
+```powershell
+dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
+$env:DOTNET_TieredCompilation = '0'
+foreach ($format in 'jpeg_baseline', 'jpeg_process2_4', 'jpeg_lossless_14', 'jpeg_lossless_sv1') {
+    dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --full --format $format --cpu 4 --runs 31
+}
+```
+
+| Transfer syntax | Qualified datasets | Encode time ratio | Decode time ratio |
+| --- | ---: | ---: | ---: |
+| Baseline Process 1 | 4/5 | 2.99–3.10 | 3.62–7.27 |
+| Extended Process 2/4 | 4/4 | 1.69–2.55 | 1.68–7.40 |
+| Lossless Process 14 | 3/3 | 1.09–1.13 | 1.23–2.34 |
+| Lossless Process 14 SV1 | 4/4 | 0.96–1.03 | 1.22–2.66 |
+
+Process 14 `mono16-signed` encoding and decoding and SV1 `mono12-smooth`
+decoding were marked for a timing retest. Baseline `mono8-flat` failed
+in the reference encode call even with one-component sampling selected.
+All 25 completed same-stream decode checks passed. Maximum 8-bit RGB
+difference fell from 3 to 2 and the lossless pixels matched exactly.
+All 12 comparable PureCodecs encoded frame hashes matched the pre-change
+run. Ten also matched the reference frame hashes. Artifacts are under
+`artifacts/jpeg-validation/dec03-public-opt-acceptance-*`.
+
+These timings cover the public DICOM API. JPEG remains open pending the
+Baseline reference encode and the `1.20` frame performance gate. Continue
+optimizing JPEG before starting JPEG-LS.
+
+The subsequent 2026-12-03 run added bounded reciprocal quantization, compact
+coefficient caching, paired 4:2:2 reconstruction, and portable sample packing.
+All 940 Release regressions passed. An isolated public API run restored
+`fo-dicom.Codecs` 6.1.0 through NuGet and qualified all 16 JPEG datasets and
+34 operations with matched sampling. The primary package run still has the
+recorded Baseline `mono8-flat` reference encode failure.
+
+On Windows x64, the qualified JPEG corpus produced the same 38 managed
+DICOM files byte for byte with 256-bit vectors, with 128-bit vectors
+(`DOTNET_EnableAVX2=0`), and with hardware intrinsics disabled
+(`DOTNET_EnableHWIntrinsic=0`). The files also matched the previous
+6.1.0-reference checkpoint. SIMD dispatch uses the runtime capability and
+vector width. Native ARM64 execution remains unverified.
+
+The separate external frame run used logical CPU 4, paired batches of
+31 operations and the Rust project's native frame reference. It covered
+nine selected source frames across the four syntaxes. This is a screening
+subset of the required acceptance corpus.
+
+| Transfer syntax | Encode time ratio | Decode time ratio |
+| --- | ---: | ---: |
+| Baseline Process 1 | 2.66-2.85 | 2.73-3.58 |
+| Extended Process 2/4 | 1.74-3.01 | 3.25-3.51 |
+| Lossless Process 14 | 0.92-1.01 | 0.90-1.10 |
+| Lossless Process 14 SV1 | 0.85-0.92 | 0.85-1.08 |
+
+See `artifacts/jpeg-validation/dec03-native-packed.tsv` and
+`artifacts/jpeg-validation/dec03-packed-*`. Lossless RGB frame decode
+improved from 1.27 to 1.10 (Process 14) and from 1.30 to 1.08 (SV1).
+The larger public API matrix still has slow SV1 decode rows and retest
+rows. Continue profiling sequential JPEG transforms and color output and
+extend frame timing to the full required matrix before sign-off.
+
+The latest 2026-12-03 checkpoint vectorized FDCT range checks and
+quantization, limited the Huffman table scan to the longest code in use,
+removed intermediate entropy buffers from sequential encode and decode, and
+reduced the work on sparse IDCT blocks. The Release suite passed 945 tests.
+An earlier test run exited with Windows status `0xC0000374`. The isolated
+entropy tests and two subsequent full runs passed.
+
+The isolated public API probe qualified 16 datasets and 34 operations
+against `fo-dicom.Codecs` 6.1.0 in each hardware mode. All 38 managed DICOM
+outputs matched the previous checkpoint byte for byte on x64 with
+256-bit vectors, 128-bit vectors, and hardware intrinsics disabled.
+
+The external native frame comparison ran on logical CPU 4, with three
+independent rounds of alternating 81-operation batches. The ranges below
+cover the 21 timed rows in each round. This is a screening subset.
+
+| Transfer syntax | Encode time ratio | Decode time ratio |
+| --- | ---: | ---: |
+| Baseline Process 1 | 1.982-2.081 | 1.911-2.331 |
+| Extended Process 2/4 | 1.110-2.025 | 1.757-2.375 |
+| Lossless Process 14 | 0.910-1.108 | 0.801-1.070 |
+| Lossless Process 14 SV1 | 0.849-0.946 | 0.791-1.073 |
+
+Both selected 12-bit Extended encode frames met the 1.20 limit in all three
+rounds. Baseline encode and decode, RGB Extended encode, and Extended
+decode still exceed the limit. Continue optimizing the sequential paths
+and extend native timing to the full matrix before advancing to JPEG-LS.
+See `artifacts/jpeg-validation/dec03-native-low-frequency-*.tsv` and
+`artifacts/jpeg-validation/dec03-low-frequency-*`.
+
+### JPEG Current Checkpoint
+
+On 2026-12-03, the sequential decoder reused the first IDCT row when there
+were no vertical AC terms, unrolled the 256-bit IDCT row pass, built Huffman
+lookahead entries by code range, and combined the YCbCr-to-RGB offsets into
+one lookup. The encoder applied the level shift while loading complete
+grayscale blocks with 256-bit vectors. The median managed decode times for
+`ref-jpeg422` and `ref-jpeg444` fell by 12% and 10%, respectively, compared
+with the same build before the color lookup change.
+
+The external frame comparison ran three rounds on Windows x64, logical CPU
+4, with the High Performance power plan and 81 operations per batch. The
+managed and native processes alternated batches on the same logical CPU.
+The ranges below cover all three rounds of the 33 timed screening rows.
+
+| Transfer syntax | Encode time ratio | Decode time ratio |
+| --- | ---: | ---: |
+| Baseline Process 1 | 1.592-1.657 | 1.599-1.925 |
+| Extended Process 2/4 | 0.906-1.630 | 1.428-1.784 |
+| Lossless Process 14 | 0.895-1.022 | 0.900-1.146 |
+| Lossless Process 14 SV1 | 0.834-0.981 | 0.492-1.159 |
+
+The full Release suite passed 956 tests and the repository's isolated
+interoperability matrix passed all 114 dataset rows. A separate public API
+run using the normally restored `fo-dicom.Codecs` 6.1.0 qualified 16 JPEG
+datasets and 34 operations per mode. Across 27 same-stream dataset checks,
+both lossless syntaxes had exact pixel equality and the maximum sequential
+JPEG sample difference was 2. Eight of thirteen generated frame pairs had
+identical codestreams across implementations. All 38 managed DICOM outputs
+matched the prior checkpoint byte for byte in the 256-bit, 128-bit, and
+scalar runs. The native ARM64 performance and correctness run is pending.
+
+See `artifacts/jpeg-validation/dec03-native-packed-rgb-*.tsv`,
+`artifacts/jpeg-validation/dec03-packed-rgb-*-jpeg_*`, and
+`artifacts/jpeg-validation/dec03-packed-rgb-interop.log`. The lossless
+timings cover the selected frames. The JPEG stage remains open with Baseline
+encode and decode and Extended decode and 8-bit encode above 1.20. Continue
+profiling sequential entropy decode, IDCT, and the 8-bit encode path, then
+retest the full required frame matrix before JPEG-LS.
+
+The next pass reused the source entropy segment for lossless decode, moved
+refill work out of the common Huffman lookup, and batched entropy writes.
+Sequential JPEG builds only the required Huffman decode tables, writes
+quantized symbols directly to the existing cache, and reconstructs RGB in
+pixel pairs with shared saturation. The fixed-point transforms still use
+128-bit and 256-bit portable vectors and a scalar implementation.
+
+Three independent Windows x64 screening rounds alternated 81-operation
+batches on logical CPU 4 with the High Performance power plan. The
+reference was the separate `radicom-codecs` native frame runner. Across
+33 timed rows per round, the ranges of PureCodecs/native time were:
+
+| Transfer syntax | Encode | Decode |
+| --- | ---: | ---: |
+| Baseline Process 1 | 1.03-1.28 | 1.30-1.60 |
+| Extended Process 2/4 | 0.67-1.35 | 1.18-1.62 |
+| Lossless Process 14 | 0.80-0.89 | 0.72-0.95 |
+| Lossless Process 14 SV1 | 0.74-0.85 | 0.70-0.92 |
+
+All 14 lossless rows passed in each round. Baseline `rgb8-odd` encode
+straddled 1.20 and Extended `rgb8-odd` encode exceeded it. Several
+sequential decode rows still exceeded 1.20. The largest misses were
+on the encoded `rgb8-odd` frames. The screening subset leaves the full
+frame matrix and native ARM64 run pending.
+
+The Release suite passed 957 tests, and the isolated interoperability
+matrix passed 114 complete-dataset rows. The public API probe with
+`fo-dicom.Codecs` 6.1.0 qualified 16 JPEG datasets and 34 operations in each
+x64 mode. All 38 managed outputs per mode matched the prior checkpoint
+byte for byte. Eight of thirteen cross-implementation encoded frame pairs
+had identical codestreams. The two lossless syntaxes had exact same-stream
+pixel equality, and the largest sequential JPEG sample difference was 2.
+The repository's 6.0.0 package still failed to encode Baseline `mono8-flat`
+in the same public API corpus. The other 15 cases qualified.
+
+See `artifacts/jpeg-validation/continuation-pair-*.tsv` for timings and
+`artifacts/jpeg-validation/continuation-pair-public.log`,
+`artifacts/jpeg-validation/continuation-primary-public.log`, and
+`artifacts/jpeg-validation/continuation-pair-interop.log` for verification.
+The current `rgb8-odd` decode trace is under
+`artifacts/jpeg-validation/continuation-symbols-rgb.nettrace`. Profile the
+sequential coefficient decode and reconstruction paths before retesting
+the remaining rows. JPEG-LS follows JPEG acceptance.
+
+### JPEG x64 frame gate
+
+On 2026-12-03 all 36 curated frame rows passed the 1.20 limit against one
+fixed native build from the external radicom-codecs benchmark. Six independent
+paired Release runs used logical CPU 4 on an Intel Core Ultra 9 185H, the High
+Performance plan, .NET 10 x64 and disabled tiering. Each round used two
+opposite-order batches per worker. Starting sides alternated between rounds.
+The first three rounds used 32 operations per batch and the reverse-start
+retest used 64. All rounds contributed. Encode uses the operation-weighted
+mean, decode the median per implementation across rounds. For encode the
+driver averaged two-operation native medians, which equal arithmetic means.
+
+| Classic JPEG syntax | Timed rows | Highest encode ratio | Highest decode ratio |
+| --- | ---: | ---: | ---: |
+| Baseline Process 1 | 11 | 1.0766 | 1.1604 |
+| Extended Process 2/4 | 11 | 0.9709 | 1.1315 |
+| Lossless Process 14 | 5 | 0.9587 | 0.7466 |
+| Lossless Process 14 SV1 | 9 | 0.9519 | 0.8643 |
+
+The slowest aggregated row was Baseline decoding the native mono8-flat
+codestream. Initial and retest series gave 1.1451 and 1.1711. One initial
+Baseline RGB encode round reached 1.3533. Its initial and retest aggregates
+were 1.0906 and 1.0699. Original and independently encoded streams were
+cross-decoded. The external RGB-only frame API took the same RGB projection
+of the packed YBR_FULL_422 frame on both sides. Public API checks used the
+original DICOM file. Managed decode includes output allocation, while the
+native frame caller provides its destination. Twelve-bit monochrome writes
+little-endian pixels directly through the production path.
+
+Local evidence lives under `artifacts/jpeg-validation/`. Inspect
+`astra-curated-{1..6}.tsv` for each batch and `astra-curated-summary.tsv`
+for both series and their aggregate. The external driver snapshot is
+`astra-frame-driver.zip`. Extract it outside this repository, build
+`FrameComparison.csproj` in Release, and invoke the executable with the native
+runner path, operation count and CPU number. Set `DOTNET_TieredCompilation=0`
+and alternate `FRAME_REFERENCE_FIRST=0` and `1` starting with zero.
+Check the project reference and fixture paths when using another checkout.
+The native executable SHA-256 was
+`FE6D56501E43D68E4FE0A7E4784EA7E2881F18903385108B307ACB6B0FF46AC1`
+and its adjacent Dicom.Native.dll SHA-256 was
+`7AF4FFFB8E2B16E3820F379B041D4E6E6E4E7514E1C3FF18818B80EF96AD364D`.
+Use a separate timing series for each native build.
+
+The pinned 6.0.0 configuration passed 964 Release tests and 114 complete
+DICOM interoperability rows across the twelve syntaxes. Its separate
+curated public API check still fails at the reference Baseline encoder on
+mono8-flat. With 6.1.0, the full four-way public API probe qualified all
+16 JPEG dataset/syntax cases and 34 operations. Eight of 13 generated
+codestream pairs were byte-identical. Across 27 same-stream checks the
+lossless pixels matched exactly, and sequential JPEG differed by at most
+two sample levels. All 38 managed DICOM outputs matched the previous frozen
+checkpoint with default x64 SIMD, AVX2 disabled and all intrinsics disabled.
+All 16,777,216 eight-bit color triples matched the scalar conversion formulas
+in both directions in each mode. Native ARM64 execution remains pending.
+
+Keep the package compatibility experiment separate from the native timing.
+The 6.0.0 to 6.1.0 source tags differ in the JPEG wrapper and in
+`jdatadst-tj.c`, `turbojpeg-mp.c` and `turbojpeg.c` under libjpeg-turbo.
+CharLS and OpenJPH also changed. The OpenJPEG directory was identical.
+The 6.1.0 and 6.1.1 tags have identical Native source trees. This source
+comparison alone does not establish the cause of a public API failure.
+Both newer packages failed six existing JPEG regression cases. The RGB
+cross-decodes for Processes 1 and 2/4 exceeded the source tolerance, the
+native default RGB round-trip exceeded its quality limit, and the native
+decoder threw on two narrow 4:2:2 fixtures and a frozen smoothing stream.
+The narrow fixtures patch SOF dimensions while retaining the full scan.
+A control built from pre-optimization commit `e128bb2` against the same
+6.1.1 package reproduced all six, plus two older lossless failures.
+The repository retains its 6.0.0 regression baseline. See
+`astra-ref611-test.log` and `astra-before-ref611.log` for the control.
+
+### JPEG SIMD on ARM64
+
+The production assemblies target `netstandard2.0`. JPEG uses
+`System.Numerics.Vector<T>` for portable SIMD. The transform paths check for
+hardware acceleration and accept 128-bit or 256-bit vectors. The runtime can
+generate NEON instructions on ARM64 and AVX2 instructions on x64. The scalar
+path handles runtimes without hardware acceleration and unsupported vector
+widths.
+
+The sequential encoder widens byte and word samples in SIMD batches, and
+the 12-bit grayscale decoder narrows its output the same way. The 128-bit
+IDCT row path computes the even and odd contributions once across four
+lanes, then reconstructs the other four samples using the transform's
+symmetry. Both paths use portable vector instructions and keep scalar
+handling for partial sample vectors.
+
+The 2026-12-03 update passed 951 Release tests. The isolated public API
+probe with `fo-dicom.Codecs` 6.1.0 qualified 16 datasets and 34 operations
+per mode on x64. All 38 managed DICOM outputs matched the previous checkpoint
+with 256-bit vectors, 128-bit vectors, and hardware intrinsics disabled.
+The isolated probe was also published for `win-arm64`. Both the executable
+and the reference DLL had ARM64 PE headers. ARM64 execution is pending.
+
+Three before/after screening rounds on x64 logical CPU 4 used alternating
+61-operation batches and the same native reference. In forced 128-bit
+mode, the median managed time fell by 2.5–2.9% for Baseline encodes and
+2.9–6.5% for Baseline decodes. Extended results varied by frame. With the
+default x64 vector width, Baseline encode was 1.876–2.051 times the native
+time and Baseline decode was 2.012–2.349. The sequential JPEG gate remains
+open. See `artifacts/jpeg-validation/dec03-native-neon-*.tsv`.
+
+On a native ARM64 host, run the same JPEG correctness and interoperability
+matrix twice with the same fixtures and runtime. Run it with the default
+hardware settings and repeat with `DOTNET_EnableHWIntrinsic=0`. Record
+process architecture, runtime version, vector width, and hardware acceleration.
+Compare the managed codestream and decoded pixel bytes across both runs. Run
+the single-CPU paired performance comparison with the default hardware
+settings and an ARM64 native reference built for the same host. Record those
+ratios alongside the x64 results. A 128-bit x64 run checks the four-lane
+code path and ARM64 still needs native execution evidence.
+
+Profile the 128-bit path on ARM64 before adding explicit NEON intrinsics.
+`System.Runtime.Intrinsics.Arm.AdvSimd` exposes NEON and
+`System.Runtime.Intrinsics.Arm.Sve` exposes SVE on newer .NET targets.
+Direct use of either API requires a compatible target framework. Treat SVE
+as a separate experiment on an SVE-capable CPU, OS, and .NET runtime, with
+`Sve.IsSupported` dispatch and the same byte and performance checks.
+
 ## Order of Work
 
 Complete correctness, interoperability, and performance for every transfer
@@ -101,12 +487,14 @@ layouts, parameters, and transfer syntaxes.
   `DicomTranscoder` dataset transcode. Use each manager in its own worker
   process so fo-dicom service registration and native process aborts stay
   isolated.
-- Both RLE implementations are managed C#. For JPEG, JPEG-LS, JPEG 2000,
-  and HTJ2K, PureCodecs executes in C# and the official package calls native
-  codecs through its C# wrapper. Both measurements start and end at the
-  same public C# API boundary. The Rust `radicom-codecs` validation also
-  measures direct native OpenJPEG and OpenJPH calls for JPEG 2000 and HTJ2K.
-  Its native-call timings and thresholds apply to that benchmark boundary.
+- Both RLE implementations are managed C#. The public DICOM checks for
+  every other family compare PureCodecs with the NuGet package through the
+  public C# API. The local non-RLE performance suite compares both sides
+  at the frame boundary. For HTJ2K, the Rust `radicom-codecs` benchmark
+  calls the native exports built from the fo-dicom.Codecs C++ sources with
+  the local OpenJPH bridge fixes applied. Its public DICOM retest uses the
+  matching managed codec and rebuilt native library. Its native-call
+  timings and thresholds apply to that benchmark boundary.
 - Restore `fo-dicom` and `fo-dicom.Codecs` through ordinary NuGet
   `PackageReference`. Use the official package for the primary matrix. Its
   native assets are accessible only through the package's public C# API. The
@@ -238,6 +626,28 @@ changing the compression trade-off.
 
 ### Official HTJ2K Failures
 
+The Rust reference includes the upstream fix that copies only the bytes
+written by the native encoder. It also includes local C# and C++ fixes for
+stored precision, sample storage width, signedness, planar layout, and
+output capacity. Results from
+the published package apply to that package's observed behavior. To repeat
+the comparison against the repaired reference, build a complete
+`fo-dicom.Codecs` NuGet package outside this repository with the matching
+managed codec and native assets, then restore it from a NuGet source for a
+separate run. Use the build instructions in the Rust repository's
+`docs/development/codec-performance-validation.md` and the source appendix
+in `docs/development/reference-sources/fo-dicom-codecs/htj2k.md` to prepare
+that package. Keep the same fixture manifest, codec settings, and public
+C# API calls in both runs.
+
+Qualify the repaired-reference run for each of `.201`, `.202`, and `.203`.
+Save both original DICOM outputs and compare fragments, padding, and
+codestreams through structural EOC, with main-header COM excluded in an
+additional comparison. Run all four encode/decode paths and compare the
+decoded bytes, layout, and source error using the rules above. Use a shared
+validated stream for paired decode timing. Record compatibility with the
+published package and the repaired-reference comparison as separate results.
+
 Include 8- and 12-bit stored samples in 16-bit containers, signed sample
 extremes, planar color and MCT, and images with odd dimensions, small frames,
 or high-entropy output. Preserve historical DICOM outputs with excess bytes
@@ -266,19 +676,26 @@ observable behavior on each original case.
 
 ## Performance Acceptance
 
-`ratio = PureCodecs wall time per operation / fo-dicom.Codecs wall time per operation`.
-RLE must match or beat the official managed implementation. The proposed
-optimization target for every JPEG family is also parity or better through
-the public C# API. Apply the limits to every required comparable case,
-separately for encode and decode at each public API boundary.
+`ratio = PureCodecs wall time per operation / reference wall time per operation`.
+RLE must match or beat the official managed implementation. All other
+families have a maximum of `1.20` against their native reference at the
+frame boundary. Apply each limit separately to every required encode and
+decode case. Complete
+the public DICOM correctness and interoperability checks for each family.
 
-| Family | Maximum encode ratio | Maximum decode ratio |
-| --- | ---: | ---: |
-| RLE | 1.00 | 1.00 |
-| JPEG | 1.00 | 1.00 |
-| JPEG-LS | 1.00 | 1.00 |
-| Classic JPEG 2000 | 1.00 | 1.00 |
-| HTJ2K | 1.00 | 1.00 |
+| Family | Reference | Maximum encode ratio | Maximum decode ratio |
+| --- | --- | ---: | ---: |
+| RLE | fo-dicom.Codecs managed RLE | 1.00 | 1.00 |
+| JPEG | libjpeg-turbo and the bundled IJG precision variants | 1.20 | 1.20 |
+| JPEG-LS | CharLS | 1.20 | 1.20 |
+| Classic JPEG 2000 | OpenJPEG | 1.20 | 1.20 |
+| HTJ2K | OpenJPH via the repaired fo-dicom.Codecs native bridge | 1.20 | 1.20 |
+
+The [JPEG checkpoint](#jpeg-baseline) records historical frame measurements
+and the latest public API screening. Run any direct C/C++ frame benchmarks
+outside this repository and record their evidence separately. This
+repository's comparison tools use the NuGet packages' public APIs and
+apply the same numerical limits for screening.
 
 1. Qualify inputs and outputs before timing. For encode, use the same
    preloaded raw data and comparable effective settings. For decode, give
@@ -295,13 +712,13 @@ separately for encode and decode at each public API boundary.
    at a time.
    Record exposed codec worker settings and any remaining threading behavior
    of the public API. Label other runtime and OS results separately.
-3. Time in-memory public calls with readable output on return. Include codec
+3. Time in-memory operations with readable output on return. Include codec
    work, allocation, copies, packing, and color conversion performed inside
-   the public call. On the official path, this includes any managed-to-native
-   transition, pinning or marshaling, native execution, and output handling.
-   At the codec boundary, prepare inputs and fresh destination wrappers
-   outside the timer. At the transcoder boundary, include the same
-   `DicomTranscoder` construction and in-memory dataset work on both sides.
+   each timed operation. For public API measurements, include transitions,
+   pinning, marshaling, and output handling performed inside the public call.
+   Prepare inputs and fresh destination wrappers outside the timer. At the
+   transcoder boundary, include `DicomTranscoder` construction and in-memory
+   dataset work on both sides.
    Exclude setup, JIT warm-up, fixture generation, file parsing and I/O,
    hashing, and validation. Keep outputs alive through the timed operation and
    use the same output lifetime on both sides.

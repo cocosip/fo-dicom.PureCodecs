@@ -58,6 +58,22 @@ public sealed class JpegLosslessCodecRoundTripTests
     }
 
     [Fact]
+    public void Process14_decode_honors_rgb_components_with_ybr_dataset_tag()
+    {
+        var source = DicomPixelData.Create(DicomPixelDataFixtures.CreateRgbInterleaved());
+        var compressed = CreateTargetPixelData(source, DicomTransferSyntax.JPEGProcess14);
+        var codec = new DicomJpegLossless14Codec();
+        codec.Encode(source, compressed, codec.GetDefaultParameters());
+        compressed.PhotometricInterpretation = PhotometricInterpretation.YbrFull422;
+        var decoded = CreateTargetPixelData(compressed, DicomTransferSyntax.ExplicitVRLittleEndian);
+
+        codec.Decode(compressed, decoded, codec.GetDefaultParameters());
+
+        Assert.Equal(PhotometricInterpretation.Rgb, decoded.PhotometricInterpretation);
+        PixelDataAssertions.FramesMatchExactly(source, decoded);
+    }
+
+    [Fact]
     public void Process14_round_trip_preserves_category_16_samples_with_pure_and_native_decoders()
     {
         var source = DicomPixelData.Create(DicomPixelDataFixtures.CreateMonochrome16(

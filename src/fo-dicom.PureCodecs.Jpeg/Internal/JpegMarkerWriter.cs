@@ -5,7 +5,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 {
     internal sealed class JpegMarkerWriter
     {
-        private readonly List<byte> _bytes = new List<byte>();
+        private readonly List<byte> _bytes;
+
+        internal JpegMarkerWriter(int initialCapacity = 0)
+        {
+            _bytes = new List<byte>(initialCapacity);
+        }
 
         public void WriteStandalone(byte marker)
         {
@@ -46,6 +51,16 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             }
 
             _bytes.AddRange(bytes);
+        }
+
+        internal JpegEntropyBitWriter CreateEntropyWriter() => new JpegEntropyBitWriter(_bytes);
+
+        internal byte[] ToEvenLengthArray()
+        {
+            var length = _bytes.Count;
+            var result = new byte[length + (length & 1)];
+            _bytes.CopyTo(result);
+            return result;
         }
 
         public byte[] ToArray()

@@ -42,21 +42,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                     pixelData.SamplesPerPixel,
                     pixelData.PlanarConfiguration);
                 ApplyPointTransform(interleavedSamples, sampleCount, pointTransform);
-                var huffmanTable = JpegLosslessScanCodec.CreateOptimalHuffmanTableForFrame(
+                var scan = JpegLosslessScanCodec.EncodeWithOptimalTable(
                     interleavedSamples,
                     pixelData.Width,
                     pixelData.Height,
                     pixelData.SamplesPerPixel,
                     effectivePrecision,
-                    selectionValue);
-                var scanCodec = JpegLosslessScanCodec.Create(huffmanTable);
-                var scan = scanCodec.EncodeInterleaved(
-                    interleavedSamples,
-                    pixelData.Width,
-                    pixelData.Height,
-                    pixelData.SamplesPerPixel,
-                    effectivePrecision,
-                    selectionValue);
+                    selectionValue,
+                    out var huffmanTable);
 
                 var writer = new JpegMarkerWriter();
                 writer.WriteStandalone(JpegMarker.SOI);
@@ -82,7 +75,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             }
         }
 
-        public byte[] DecodeFrame(DicomPixelData targetPixelData, byte[] jpegFrame)
+        public byte[] DecodeFrame(DicomPixelData targetPixelData, byte[] jpegFrame) =>
+            DecodeFrame(targetPixelData, jpegFrame, out _);
+
+        internal byte[] DecodeFrame(DicomPixelData targetPixelData, byte[] jpegFrame, out bool rgbComponents)
         {
             if (targetPixelData == null)
             {
@@ -97,6 +93,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             ValidateSupportedPixelData(targetPixelData);
 
             var parsed = ParseFrame(jpegFrame, targetPixelData.SamplesPerPixel);
+            rgbComponents = parsed.ComponentCount == 3
+                && parsed.Frame.Components[0].Identifier == 'R'
+                && parsed.Frame.Components[1].Identifier == 'G'
+                && parsed.Frame.Components[2].Identifier == 'B';
             if (parsed.Width != targetPixelData.Width || parsed.Height != targetPixelData.Height)
             {
                 throw CreateException("JPEG Lossless frame dimensions do not match DICOM pixel data.");
@@ -196,7 +196,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                         var scan = JpegStartOfScan.Parse(segment);
                         scans.Add(new ParsedLosslessScan(
                             scan,
-                            reader.ReadEntropyDataUntilNextMarker(),
+                            reader.ReadEntropySegment(),
                             huffmanTables,
                             restartInterval));
                         break;
@@ -300,11 +300,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             int componentCount,
             int[] pointTransforms)
         {
-            for (var pixel = 0; pixel < pixelCount; pixel++)
+            var sampleCount = pixelCount * componentCount;
+            for (var component = 0; component < componentCount; component++)
             {
-                for (var component = 0; component < componentCount; component++)
+                var shift = pointTransforms[component];
+                if (shift == 0)
                 {
-                    samples[pixel * componentCount + component] <<= pointTransforms[component];
+                    continue;
+                }
+
+                for (var index = component; index < sampleCount; index += componentCount)
+                {
+                    samples[index] <<= shift;
                 }
             }
         }
@@ -433,7 +440,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 
                 if (tableClass == 0)
                 {
-                    tables[id] = JpegHuffmanTable.Build(counts, values);
+                    tables[id] = JpegHuffmanTable.Build(counts, values, forDecoding: true);
                 }
             }
         }
@@ -521,13 +528,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
         {
             if (bitsAllocated == 8)
             {
-                var bytes = new byte[sampleCount];
-                for (var index = 0; index < sampleCount; index++)
-                {
-                    bytes[index] = (byte)samples[index];
-                }
-
-                return bytes;
+                return JpegSamplePacking.PackEightBit(samples, sampleCount);
             }
 
             var output = new byte[sampleCount * 2];
@@ -645,7 +646,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 
             public ParsedLosslessScan(
                 JpegStartOfScan header,
-                byte[] data,
+                ArraySegment<byte> data,
                 JpegHuffmanTable?[] huffmanTables,
                 int restartInterval)
             {
@@ -657,7 +658,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 
             public JpegStartOfScan Header { get; }
 
-            public byte[] Data { get; }
+            public ArraySegment<byte> Data { get; }
 
             public int RestartInterval { get; }
 

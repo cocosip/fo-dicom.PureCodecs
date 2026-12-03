@@ -105,16 +105,23 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 {
                     if (UsesTwelveBitPath(newPixelData))
                     {
+                        var compressed = NormalizeCompressedFrameForDecode(ToArray(oldPixelData.GetFrame(frame)));
+                        if (newPixelData.SamplesPerPixel == 1)
+                        {
+                            var words = _frameCodec.Decode12BitMonochromeBytes(compressed, newPixelData.Width, newPixelData.Height);
+                            newPixelData.AddFrame(CodecOutputBuffer.Create(words, oldPixelData.NumberOfFrames));
+                            continue;
+                        }
+
                         var decoded12Bit = _frameCodec.Decode12Bit(
-                            NormalizeCompressedFrameForDecode(ToArray(oldPixelData.GetFrame(frame))),
+                            compressed,
                             newPixelData.Width,
                             newPixelData.Height,
-                            newPixelData.SamplesPerPixel);
+                            newPixelData.SamplesPerPixel, out var jfif12Bit);
                         decoded12Bit = NormalizeTwelveBitFrameForDecode(
-                            oldPixelData,
                             newPixelData,
                             decoded12Bit,
-                            jpegParameters);
+                            ConfigureDecodedColor(oldPixelData, newPixelData, jpegParameters, jfif12Bit));
                         newPixelData.AddFrame(CodecOutputBuffer.Create(
                             ToLittleEndianBytes(decoded12Bit),
                             oldPixelData.NumberOfFrames));
@@ -125,8 +132,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                         NormalizeCompressedFrameForDecode(ToArray(oldPixelData.GetFrame(frame))),
                         newPixelData.Width,
                         newPixelData.Height,
-                        newPixelData.SamplesPerPixel);
-                    decoded = NormalizeFrameForDecode(oldPixelData, newPixelData, decoded, jpegParameters);
+                        newPixelData.SamplesPerPixel, out var jfifColor,
+                        convertToRgb: jpegParameters.ConvertColorspaceToRGB && oldPixelData.SamplesPerPixel == 3,
+                        taggedYbr: IsTaggedYbr(oldPixelData));
+                    ConfigureDecodedColor(oldPixelData, newPixelData, jpegParameters, jfifColor);
+                    if (newPixelData.SamplesPerPixel == 3 && newPixelData.PlanarConfiguration == PlanarConfiguration.Planar)
+                    {
+                        decoded = JpegColorConverter.InterleavedRgbToPlanar(decoded, newPixelData.Width * newPixelData.Height);
+                    }
+
                     newPixelData.AddFrame(CodecOutputBuffer.Create(decoded, oldPixelData.NumberOfFrames));
                 }
                 catch (Exception exception)
@@ -135,7 +149,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 }
             }
 
-            UpdateDecodedColorMetadata(oldPixelData, newPixelData, jpegParameters);
         }
 
         private void ValidateSupportedPixelData(DicomPixelData pixelData)
@@ -284,16 +297,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
         }
 
         private static ushort[] NormalizeTwelveBitFrameForDecode(
-            DicomPixelData sourcePixelData,
             DicomPixelData targetPixelData,
             ushort[] frame,
-            JpegCodecParams parameters)
+            bool convertToRgb)
         {
-            var photometric = sourcePixelData.PhotometricInterpretation?.Value;
             var normalized = frame;
-            if (parameters.ConvertColorspaceToRGB
-                && (photometric == PhotometricInterpretation.YbrFull.Value
-                    || photometric == PhotometricInterpretation.YbrFull422.Value))
+            if (convertToRgb)
             {
                 normalized = JpegColorConverter.YbrFullToRgb(normalized, samplePrecision: 12);
             }
@@ -320,22 +329,28 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 
         }
 
-        private static void UpdateDecodedColorMetadata(
+        private static bool ConfigureDecodedColor(
             DicomPixelData sourcePixelData,
             DicomPixelData targetPixelData,
-            JpegCodecParams parameters)
+            JpegCodecParams parameters,
+            bool jfifColor)
         {
-            var photometric = sourcePixelData.PhotometricInterpretation?.Value;
             if (!parameters.ConvertColorspaceToRGB
                 || sourcePixelData.SamplesPerPixel != 3
-                || (photometric != PhotometricInterpretation.YbrFull.Value
-                    && photometric != PhotometricInterpretation.YbrFull422.Value))
+                || (!jfifColor && !IsTaggedYbr(sourcePixelData)))
             {
-                return;
+                return false;
             }
 
             targetPixelData.PhotometricInterpretation = PhotometricInterpretation.Rgb;
             targetPixelData.PlanarConfiguration = PlanarConfiguration.Interleaved;
+            return true;
+        }
+
+        private static bool IsTaggedYbr(DicomPixelData pixelData)
+        {
+            var photometric = pixelData.PhotometricInterpretation?.Value;
+            return photometric == PhotometricInterpretation.YbrFull.Value || photometric == PhotometricInterpretation.YbrFull422.Value;
         }
 
         private static byte[] UnpackLowEightBits(byte[] frame, int sampleCount)
@@ -352,28 +367,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             }
 
             return samples;
-        }
-
-        private static byte[] NormalizeFrameForDecode(DicomPixelData sourcePixelData, DicomPixelData targetPixelData, byte[] frame, JpegCodecParams parameters)
-        {
-            var photometric = sourcePixelData.PhotometricInterpretation?.Value;
-            var normalized = frame;
-
-            if (parameters.ConvertColorspaceToRGB && photometric == "YBR_FULL")
-            {
-                normalized = JpegColorConverter.YbrFullToRgb(normalized);
-            }
-            else if (parameters.ConvertColorspaceToRGB && photometric == "YBR_FULL_422")
-            {
-                normalized = JpegColorConverter.YbrFullToRgb(normalized);
-            }
-
-            if (targetPixelData.SamplesPerPixel == 3 && targetPixelData.PlanarConfiguration == PlanarConfiguration.Planar)
-            {
-                normalized = JpegColorConverter.InterleavedRgbToPlanar(normalized, targetPixelData.Width * targetPixelData.Height);
-            }
-
-            return normalized;
         }
 
         private DicomCodecException Wrap(string operation, int frame, Exception exception)
@@ -423,6 +416,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 
         private static byte[] NormalizeCompressedFrameForDecode(byte[] frame)
         {
+            var end = frame.Length - 1;
+            if ((end >= 1 && frame[end] == JpegMarker.EOI && frame[end - 1] == 0xFF)
+                || (end >= 2 && frame[end] == 0 && frame[end - 1] == JpegMarker.EOI && frame[end - 2] == 0xFF))
+            {
+                return frame;
+            }
+
             for (var index = 0; index + 1 < frame.Length; index++)
             {
                 if (frame[index] == 0xFF && frame[index + 1] == JpegMarker.EOI)
