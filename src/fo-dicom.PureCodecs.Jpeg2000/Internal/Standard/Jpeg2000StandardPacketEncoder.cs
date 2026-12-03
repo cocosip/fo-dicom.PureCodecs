@@ -253,6 +253,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 return bytes.ToArray();
             }
 
+            /// <summary>
+            /// Copies the packet encoder together with the tag-tree cursors and code-block
+            /// progress, so a rate-control candidate can extend the same previous-layer state.
+            /// </summary>
+            public LayeredPacketEncoder Clone()
+            {
+                var clone = new LayeredPacketEncoder(Array.Empty<Jpeg2000EncodedBlock>());
+                foreach (var band in _bands)
+                {
+                    clone._bands.Add(band.Clone());
+                }
+
+                return clone;
+            }
+
             private bool HasContribution(IReadOnlyList<Jpeg2000EncodedBlock> blocks)
             {
                 foreach (var band in _bands)
@@ -359,11 +374,25 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             public int Count { get; }
 
-            public Jpeg2000PacketTagTree Inclusion { get; }
+            public Jpeg2000PacketTagTree Inclusion { get; private set; }
 
-            public Jpeg2000PacketTagTree ZeroBitPlanes { get; }
+            public Jpeg2000PacketTagTree ZeroBitPlanes { get; private set; }
 
-            public CodeBlockLayerState[] States { get; }
+            public CodeBlockLayerState[] States { get; private set; }
+
+            public BandPacketState Clone()
+            {
+                var clone = (BandPacketState)MemberwiseClone();
+                clone.Inclusion = Inclusion.Clone();
+                clone.ZeroBitPlanes = ZeroBitPlanes.Clone();
+                clone.States = new CodeBlockLayerState[States.Length];
+                for (var index = 0; index < States.Length; index++)
+                {
+                    clone.States[index] = States[index].Clone();
+                }
+
+                return clone;
+            }
         }
 
         private sealed class CodeBlockLayerState
@@ -375,6 +404,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             public int ByteLength { get; set; }
 
             public int NumLenBits { get; set; }
+
+            public CodeBlockLayerState Clone()
+            {
+                return new CodeBlockLayerState
+                {
+                    Included = Included,
+                    PassCount = PassCount,
+                    ByteLength = ByteLength,
+                    NumLenBits = NumLenBits,
+                };
+            }
         }
 
         public static byte[] EncodeLayerPacket(IReadOnlyList<Jpeg2000EncodedBlock> blocks)
@@ -632,6 +672,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 px /= 2;
                 py /= 2;
             }
+        }
+
+        public Jpeg2000PacketTagTree Clone()
+        {
+            var clone = new Jpeg2000PacketTagTree(_width, _height);
+            for (var level = 0; level < _levels; level++)
+            {
+                Array.Copy(_values[level], clone._values[level], _values[level].Length);
+                Array.Copy(_low[level], clone._low[level], _low[level].Length);
+                Array.Copy(_known[level], clone._known[level], _known[level].Length);
+            }
+
+            return clone;
         }
 
         public void Encode(Jpeg2000PacketBitWriter writer, int x, int y, int threshold)

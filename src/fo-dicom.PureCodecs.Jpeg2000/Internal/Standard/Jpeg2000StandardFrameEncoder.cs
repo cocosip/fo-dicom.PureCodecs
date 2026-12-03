@@ -725,6 +725,28 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var stableThreshold = 0.0;
             var lastAllocation = selectedPasses;
             var lastAllocationOk = false;
+
+            // The previous layers are fixed during this allocation step, so encode them once
+            // and extend a copy of that state for each candidate threshold.
+            var baseEncoders = new List<Jpeg2000StandardPacketEncoder.LayeredPacketEncoder>(blocksByResolution.Count);
+            foreach (var blocks in blocksByResolution)
+            {
+                baseEncoders.Add(Jpeg2000StandardPacketEncoder.CreateLayeredEncoder(blocks));
+            }
+
+            var baseBytes = 0;
+            for (var layer = 0; layer < previousLayers.Count; layer++)
+            {
+                for (var resolution = 0; resolution < blocksByResolution.Count; resolution++)
+                {
+                    if (blocksByResolution[resolution].Count != 0)
+                    {
+                        baseBytes += baseEncoders[resolution].EncodePacket(previousLayers[layer][resolution], layer).Length;
+                    }
+                }
+            }
+
+            var candidateLayerIndex = previousLayers.Count;
             for (var iteration = 0; iteration < 128; iteration++)
             {
                 var newThreshold = (low + high) / 2.0;
@@ -737,7 +759,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 var candidatePasses = SelectPassesAtThreshold(blocksByResolution, previousPasses, threshold);
                 var allocationSame = AreSelectionsEqual(candidatePasses, lastAllocation) && iteration != 0;
                 if ((allocationSame && !lastAllocationOk) ||
-                    (!allocationSame && EstimateLayeredTileBytes(blocksByResolution, previousLayers, candidatePasses) > targetTileBytes))
+                    (!allocationSame && EstimateLayeredTileBytes(baseBytes, baseEncoders, blocksByResolution, candidatePasses, candidateLayerIndex) > targetTileBytes))
                 {
                     lastAllocationOk = false;
                     low = threshold;
@@ -859,57 +881,20 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return true;
         }
 
-        private static int EstimateEncodedTileBytes(IReadOnlyList<List<Jpeg2000EncodedBlock>> blocksByResolution, Dictionary<Jpeg2000EncodedBlock, int> selectedPasses)
-        {
-            var total = 0;
-            foreach (var blocks in blocksByResolution)
-            {
-                if (blocks.Count == 0)
-                {
-                    continue;
-                }
-
-                var projected = new List<Jpeg2000EncodedBlock>(blocks.Count);
-                foreach (var block in blocks)
-                {
-                    projected.Add(block.TruncateToPasses(selectedPasses.TryGetValue(block, out var passCount) ? passCount : 0));
-                }
-
-                total += Jpeg2000StandardPacketEncoder.EncodeSingleLayerPacket(projected).Length;
-            }
-
-            return total;
-        }
-
         private static int EstimateLayeredTileBytes(
+            int baseBytes,
+            IReadOnlyList<Jpeg2000StandardPacketEncoder.LayeredPacketEncoder> baseEncoders,
             IReadOnlyList<List<Jpeg2000EncodedBlock>> blocksByResolution,
-            IReadOnlyList<List<Jpeg2000EncodedBlock[]>> previousLayers,
-            IReadOnlyDictionary<Jpeg2000EncodedBlock, int> candidatePasses)
+            IReadOnlyDictionary<Jpeg2000EncodedBlock, int> candidatePasses,
+            int candidateLayerIndex)
         {
-            var packetEncoders = new List<Jpeg2000StandardPacketEncoder.LayeredPacketEncoder>(blocksByResolution.Count);
-            foreach (var blocks in blocksByResolution)
-            {
-                packetEncoders.Add(Jpeg2000StandardPacketEncoder.CreateLayeredEncoder(blocks));
-            }
-
-            var total = 0;
-            for (var layer = 0; layer < previousLayers.Count; layer++)
-            {
-                for (var resolution = 0; resolution < blocksByResolution.Count; resolution++)
-                {
-                    if (blocksByResolution[resolution].Count != 0)
-                    {
-                        total += packetEncoders[resolution].EncodePacket(previousLayers[layer][resolution], layer).Length;
-                    }
-                }
-            }
-
+            var total = baseBytes;
             var candidateLayer = ProjectLayer(blocksByResolution, candidatePasses);
             for (var resolution = 0; resolution < blocksByResolution.Count; resolution++)
             {
                 if (blocksByResolution[resolution].Count != 0)
                 {
-                    total += packetEncoders[resolution].EncodePacket(candidateLayer[resolution], previousLayers.Count).Length;
+                    total += baseEncoders[resolution].Clone().EncodePacket(candidateLayer[resolution], candidateLayerIndex).Length;
                 }
             }
 
