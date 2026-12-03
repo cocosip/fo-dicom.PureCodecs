@@ -1,21 +1,20 @@
 using System;
-using System.Collections.Generic;
 
 namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 {
     internal sealed class JpegMarkerWriter
     {
-        private readonly List<byte> _bytes;
+        private readonly JpegByteSink _sink;
 
         internal JpegMarkerWriter(int initialCapacity = 0)
         {
-            _bytes = new List<byte>(initialCapacity);
+            _sink = new JpegByteSink(initialCapacity);
         }
 
         public void WriteStandalone(byte marker)
         {
-            _bytes.Add(0xFF);
-            _bytes.Add(marker);
+            _sink.Add(0xFF);
+            _sink.Add(marker);
         }
 
         public void WriteSegment(byte marker, byte[] payload)
@@ -36,11 +35,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 throw new ArgumentOutOfRangeException(nameof(payload), "JPEG marker payload is too large.");
             }
 
-            _bytes.Add(0xFF);
-            _bytes.Add(marker);
-            _bytes.Add((byte)(length >> 8));
-            _bytes.Add((byte)length);
-            _bytes.AddRange(payload);
+            _sink.EnsureCapacity(payload.Length + 4);
+            _sink.Add(0xFF);
+            _sink.Add(marker);
+            _sink.Add((byte)(length >> 8));
+            _sink.Add((byte)length);
+            _sink.Write(payload);
         }
 
         public void WriteRaw(byte[] bytes)
@@ -50,22 +50,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 throw new ArgumentNullException(nameof(bytes));
             }
 
-            _bytes.AddRange(bytes);
+            _sink.Write(bytes);
         }
 
-        internal JpegEntropyBitWriter CreateEntropyWriter() => new JpegEntropyBitWriter(_bytes);
+        internal JpegEntropyBitWriter CreateEntropyWriter() => new JpegEntropyBitWriter(_sink);
 
         internal byte[] ToEvenLengthArray()
         {
-            var length = _bytes.Count;
+            var length = _sink.Count;
             var result = new byte[length + (length & 1)];
-            _bytes.CopyTo(result);
+            Array.Copy(_sink.Buffer, result, length);
             return result;
         }
 
-        public byte[] ToArray()
-        {
-            return _bytes.ToArray();
-        }
+        public byte[] ToArray() => _sink.ToArray();
     }
 }

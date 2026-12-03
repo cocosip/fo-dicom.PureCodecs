@@ -1,22 +1,22 @@
 using System;
-using System.Collections.Generic;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 
 namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 {
     internal sealed class JpegEntropyBitWriter
     {
-        private readonly List<byte> _bytes;
+        private readonly JpegByteSink _sink;
         private ulong _bits;
         private int _bitsWritten;
 
-        public JpegEntropyBitWriter() : this(new List<byte>())
+        internal JpegEntropyBitWriter() : this(new JpegByteSink(4096))
         {
         }
 
-        internal JpegEntropyBitWriter(List<byte> bytes)
+        internal JpegEntropyBitWriter(JpegByteSink sink)
         {
-            _bytes = bytes;
+            _sink = sink ?? throw new ArgumentNullException(nameof(sink));
         }
 
         public void WriteBits(int value, int count)
@@ -32,16 +32,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void WriteCode(uint code, int count)
         {
-            var bits = (_bits << count) | code;
-            var length = _bitsWritten + count;
-            while (length >= 32)
+            _bits = (_bits << count) | code;
+            _bitsWritten += count;
+            if (_bitsWritten >= 32)
             {
-                length -= 32;
-                WriteWord((uint)(bits >> length));
+                EmitWord((uint)(_bits >> (_bitsWritten - 32)));
+                _bitsWritten -= 32;
             }
-
-            _bits = bits;
-            _bitsWritten = length;
         }
 
         public void WriteBit(int bit)
@@ -56,42 +53,61 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 
         public byte[] ToArray()
         {
-            var copy = new List<byte>(_bytes);
-            WriteTail(copy);
-            return copy.ToArray();
+            var tail = new JpegByteSink(8);
+            WriteTail(tail);
+            var result = new byte[_sink.Count + tail.Count];
+            Array.Copy(_sink.Buffer, result, _sink.Count);
+            Array.Copy(tail.Buffer, 0, result, _sink.Count, tail.Count);
+            return result;
         }
 
         internal void Flush()
         {
-            WriteTail(_bytes);
+            WriteTail(_sink);
+            _bits = 0;
             _bitsWritten = 0;
         }
 
-        private void WriteTail(List<byte> bytes)
+        private void WriteTail(JpegByteSink sink)
         {
             var padding = (-_bitsWritten) & 7;
-            var bits = (_bits << padding) | ((1u << padding) - 1);
-            for (var shift = _bitsWritten + padding - 8; shift >= 0; shift -= 8)
+            var length = _bitsWritten + padding;
+            if (length > 0)
             {
-                WriteByte(bytes, (byte)(bits >> shift));
+                var mask = _bitsWritten == 0 ? 0UL : (1UL << _bitsWritten) - 1;
+                var bits = ((_bits & mask) << padding) | ((1UL << padding) - 1);
+                for (var shift = length - 8; shift >= 0; shift -= 8)
+                {
+                    AddStuffed(sink, (byte)(bits >> shift));
+                }
             }
         }
 
-        private void WriteWord(uint value)
+        private void EmitWord(uint value)
         {
-            var bytes = _bytes;
-            WriteByte(bytes, (byte)(value >> 24));
-            WriteByte(bytes, (byte)(value >> 16));
-            WriteByte(bytes, (byte)(value >> 8));
-            WriteByte(bytes, (byte)value);
+            _sink.EnsureCapacity(8);
+            // A byte equal to 0xFF marks a stuffed byte or marker prefix.
+            var inverted = value ^ 0xFFFFFFFFu;
+            if (((inverted - 0x01010101u) & ~inverted & 0x80808080u) == 0)
+            {
+                BinaryPrimitives.WriteUInt32BigEndian(_sink.Buffer.AsSpan(_sink.Count), value);
+                _sink.Advance(4);
+                return;
+            }
+
+            AddStuffed(_sink, (byte)(value >> 24));
+            AddStuffed(_sink, (byte)(value >> 16));
+            AddStuffed(_sink, (byte)(value >> 8));
+            AddStuffed(_sink, (byte)value);
         }
 
-        private static void WriteByte(List<byte> bytes, byte value)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void AddStuffed(JpegByteSink sink, byte value)
         {
-            bytes.Add(value);
+            sink.Add(value);
             if (value == 0xFF)
             {
-                bytes.Add(0x00);
+                sink.Add(0x00);
             }
         }
     }

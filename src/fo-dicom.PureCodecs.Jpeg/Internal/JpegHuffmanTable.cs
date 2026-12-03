@@ -346,15 +346,34 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal int DecodeLosslessDifference(JpegEntropyBitReader reader, int samplePrecision, int[]? differences = null)
+        internal int DecodeLosslessDifference(JpegEntropyBitReader reader, int samplePrecision)
         {
-            if (differences != null && reader.TryPeekBits(LookaheadBits, out var prefix))
+            // One 16-bit window covers a whole code: the eight-bit prefix gives the
+            // code length and category, and the remaining bits hold the amplitude.
+            if (reader.TryPeekBits(16, out var bits))
             {
-                var entry = differences[prefix];
-                if (entry != 0)
+                var match = _shortCodes[bits >> 8];
+                var codeLength = match >> 8;
+                if (codeLength != 0)
                 {
-                    reader.SkipBits(entry & 15);
-                    return entry >> 4;
+                    var category = match & 0xFF;
+                    var total = codeLength + (category == 16 ? 0 : category);
+                    if (total <= 16 && category <= samplePrecision + 1)
+                    {
+                        reader.SkipBits(total);
+                        if (category == 0)
+                        {
+                            return 0;
+                        }
+
+                        if (category == 16)
+                        {
+                            return 1 << 15;
+                        }
+
+                        var amplitude = (bits >> (16 - total)) & ((1 << category) - 1);
+                        return ExtendMagnitude(amplitude, category);
+                    }
                 }
             }
 

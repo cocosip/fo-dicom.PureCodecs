@@ -7,6 +7,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 {
     internal sealed class JpegLosslessScanCodec
     {
+        private static readonly byte[] CategoryByMagnitude = CreateCategoryByMagnitude();
         private readonly JpegHuffmanTable _table;
 
         private JpegLosslessScanCodec(JpegHuffmanTable table)
@@ -41,38 +42,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             try
             {
                 var frequencies = new int[256];
-                var stride = width * componentCount;
-                var midpoint = 1 << (samplePrecision - 1);
-                var maximum = (midpoint << 1) - 1;
-                var wrapDifference = samplePrecision == 16;
-                var index = 0;
-                for (var row = 0; row < height; row++)
-                {
-                    for (var column = 0; column < stride; column++, index++)
-                    {
-                        var sample = samples[index];
-                        if ((uint)sample > (uint)maximum)
-                        {
-                            ValidateSample(sample, samplePrecision);
-                        }
-
-                        var prediction = PredictWithoutRestarts(samples, index, stride, componentCount, row == 0,
-                            column < componentCount, midpoint, selectionValue);
-                        var difference = sample - prediction;
-                        if (wrapDifference)
-                        {
-                            difference = unchecked((short)difference);
-                        }
-
-                        var category = GetCategory(difference);
-                        frequencies[category]++;
-                        amplitudes[index] = (EncodeMagnitude(difference, category) << 5) | category;
-                    }
-                }
+                CollectAmplitudes(samples, width, height, componentCount, samplePrecision, selectionValue,
+                    amplitudes, frequencies);
 
                 table = JpegHuffmanTable.CreateOptimal(frequencies);
                 var writer = new JpegEntropyBitWriter();
-                for (index = 0; index < sampleCount; index++)
+                for (var index = 0; index < sampleCount; index++)
                 {
                     var amplitude = amplitudes[index];
                     var category = amplitude & 31;
@@ -89,6 +64,126 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             {
                 ArrayPool<int>.Shared.Return(amplitudes);
             }
+        }
+
+        private static void CollectAmplitudes(int[] samples, int width, int height, int componentCount,
+            int samplePrecision, int selectionValue, int[] amplitudes, int[] frequencies)
+        {
+            var midpoint = 1 << (samplePrecision - 1);
+            var maximum = (midpoint << 1) - 1;
+            var wrapDifference = samplePrecision == 16;
+            if ((selectionValue == 1 || selectionValue == 2) && (componentCount == 1 || componentCount == 3))
+            {
+                // Predictor state is per component, so the ordered loop can carry it in
+                // registers instead of re-deriving it from the row and column position.
+                var stride = width * componentCount;
+                var previous = new int[componentCount];
+                var above = selectionValue == 2;
+                for (var row = 0; row < height; row++)
+                {
+                    var start = row * stride;
+                    var end = start + stride;
+                    if (row == 0 || !above)
+                    {
+                        for (var component = 0; component < componentCount; component++)
+                        {
+                            previous[component] = row == 0 ? midpoint : samples[start - stride + component];
+                        }
+
+                        for (var component = 0; component < componentCount; component++)
+                        {
+                            var sample = samples[start + component];
+                            ValidateEncodeSample(sample, samplePrecision, maximum);
+                            var difference = Difference(sample, previous[component], wrapDifference);
+                            previous[component] = sample;
+                            Emit(difference, start + component, amplitudes, frequencies);
+                        }
+
+                        for (var index = start + componentCount; index < end;)
+                        {
+                            for (var component = 0; component < componentCount; component++, index++)
+                            {
+                                var sample = samples[index];
+                                ValidateEncodeSample(sample, samplePrecision, maximum);
+                                var difference = Difference(sample, previous[component], wrapDifference);
+                                previous[component] = sample;
+                                Emit(difference, index, amplitudes, frequencies);
+                            }
+                        }
+
+                        continue;
+                    }
+
+                    for (var index = start; index < end; index++)
+                    {
+                        var sample = samples[index];
+                        ValidateEncodeSample(sample, samplePrecision, maximum);
+                        Emit(Difference(sample, samples[index - stride], wrapDifference), index, amplitudes, frequencies);
+                    }
+                }
+
+                return;
+            }
+
+            var genericStride = width * componentCount;
+            var offset = 0;
+            for (var row = 0; row < height; row++)
+            {
+                for (var column = 0; column < genericStride; column++, offset++)
+                {
+                    var sample = samples[offset];
+                    if ((uint)sample > (uint)maximum)
+                    {
+                        ValidateSample(sample, samplePrecision);
+                    }
+
+                    var prediction = PredictWithoutRestarts(samples, offset, genericStride, componentCount, row == 0,
+                        column < componentCount, midpoint, selectionValue);
+                    Emit(Difference(sample, prediction, wrapDifference), offset, amplitudes, frequencies);
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int Difference(int sample, int prediction, bool wrapDifference)
+        {
+            var difference = sample - prediction;
+            return wrapDifference ? unchecked((short)difference) : difference;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void Emit(int difference, int index, int[] amplitudes, int[] frequencies)
+        {
+            var magnitude = difference < 0 ? -difference : difference;
+            var category = magnitude < 256 ? CategoryByMagnitude[magnitude] : CategoryByMagnitude[magnitude >> 8] + 8;
+            frequencies[category]++;
+            amplitudes[index] = (EncodeMagnitude(difference, category) << 5) | category;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ValidateEncodeSample(int sample, int samplePrecision, int maximum)
+        {
+            if ((uint)sample > (uint)maximum)
+            {
+                ValidateSample(sample, samplePrecision);
+            }
+        }
+
+        private static byte[] CreateCategoryByMagnitude()
+        {
+            var categories = new byte[256];
+            for (var magnitude = 1; magnitude < categories.Length; magnitude++)
+            {
+                var bits = 0;
+                for (var value = magnitude; value > 0; value >>= 1)
+                {
+                    bits++;
+                }
+
+                categories[magnitude] = (byte)bits;
+            }
+
+            return categories;
         }
 
         public static JpegLosslessScanCodec Create(JpegHuffmanTable table)
@@ -347,16 +442,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             var stride = width * componentCount;
             var midpoint = 1 << (precision - 1);
             var maximum = (midpoint << 1) - 1;
-            var differences = new int[]?[huffmanTables.Length];
-            for (var index = 0; index < differences.Length; index++)
-            {
-                differences[index] = huffmanTables[index].GetLosslessDifferences(precision);
-            }
-
             if (componentCount == 3 && componentIndices.Length == 3 && (selectionValue == 1 || selectionValue == 2)
                 && componentIndices[0] == 0 && componentIndices[1] == 1 && componentIndices[2] == 2)
             {
-                DecodeRgb(reader, huffmanTables, differences, samples, stride, height, precision, selectionValue);
+                DecodeRgb(reader, huffmanTables, samples, stride, height, precision, selectionValue);
                 return;
             }
 
@@ -370,22 +459,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                         var index = offset + componentIndices[scanComponent];
                         var prediction = PredictWithoutRestarts(samples, index, stride, componentCount, row == 0,
                             column == 0, midpoint, selectionValue);
-                        var difference = huffmanTables[scanComponent].DecodeLosslessDifference(reader, precision, differences[scanComponent]);
+                        var difference = huffmanTables[scanComponent].DecodeLosslessDifference(reader, precision);
                         samples[index] = ReconstructSample(prediction + difference, precision, maximum);
                     }
                 }
             }
         }
 
-        private static void DecodeRgb(JpegEntropyBitReader reader, JpegHuffmanTable[] tables, int[]?[] differences,
+        private static void DecodeRgb(JpegEntropyBitReader reader, JpegHuffmanTable[] tables,
             int[] samples, int stride, int height, int precision, int selectionValue)
         {
             var firstTable = tables[0];
             var secondTable = tables[1];
             var thirdTable = tables[2];
-            var firstDifferences = differences[0];
-            var secondDifferences = differences[1];
-            var thirdDifferences = differences[2];
             var first = 1 << (precision - 1);
             var second = first;
             var third = first;
@@ -413,9 +499,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                         third = samples[previous + 2];
                     }
 
-                    first = ReconstructSample(first + firstTable.DecodeLosslessDifference(reader, precision, firstDifferences), precision, maximum);
-                    second = ReconstructSample(second + secondTable.DecodeLosslessDifference(reader, precision, secondDifferences), precision, maximum);
-                    third = ReconstructSample(third + thirdTable.DecodeLosslessDifference(reader, precision, thirdDifferences), precision, maximum);
+                    first = ReconstructSample(first + firstTable.DecodeLosslessDifference(reader, precision), precision, maximum);
+                    second = ReconstructSample(second + secondTable.DecodeLosslessDifference(reader, precision), precision, maximum);
+                    third = ReconstructSample(third + thirdTable.DecodeLosslessDifference(reader, precision), precision, maximum);
                     samples[index] = first;
                     samples[index + 1] = second;
                     samples[index + 2] = third;
@@ -426,7 +512,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
         private static void DecodeMonochrome(JpegEntropyBitReader reader, JpegHuffmanTable table, int[] samples,
             int width, int height, int precision, int selectionValue)
         {
-            var differences = table.GetLosslessDifferences(precision);
             var midpoint = 1 << (precision - 1);
             var maximum = (midpoint << 1) - 1;
             var previousRowStart = midpoint;
@@ -434,14 +519,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             {
                 var start = row * width;
                 var end = start + width;
-                var sample = ReconstructSample(previousRowStart + table.DecodeLosslessDifference(reader, precision, differences), precision, maximum);
+                var sample = ReconstructSample(previousRowStart + table.DecodeLosslessDifference(reader, precision), precision, maximum);
                 samples[start] = sample;
                 previousRowStart = sample;
                 if (row == 0 || selectionValue == 1)
                 {
                     for (var index = start + 1; index < end; index++)
                     {
-                        sample = ReconstructSample(sample + table.DecodeLosslessDifference(reader, precision, differences), precision, maximum);
+                        sample = ReconstructSample(sample + table.DecodeLosslessDifference(reader, precision), precision, maximum);
                         samples[index] = sample;
                     }
                 }
@@ -450,7 +535,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                     for (var index = start + 1; index < end; index++)
                     {
                         var prediction = samples[index - width];
-                        samples[index] = ReconstructSample(prediction + table.DecodeLosslessDifference(reader, precision, differences), precision, maximum);
+                        samples[index] = ReconstructSample(prediction + table.DecodeLosslessDifference(reader, precision), precision, maximum);
                     }
                 }
             }
