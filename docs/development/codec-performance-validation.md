@@ -467,6 +467,42 @@ Direct use of either API requires a compatible target framework. Treat SVE
 as a separate experiment on an SVE-capable CPU, OS, and .NET runtime, with
 `Sve.IsSupported` dispatch and the same byte and performance checks.
 
+### JPEG 2000 Current Checkpoint
+
+On 2026-12-04, the classic JPEG 2000 tier-1 encoder precomputed the
+zero-coding context, sign context and prediction, and distortion lookup tables
+instead of testing flag bits and computing floor operations per sample, packed
+the MQ state transitions into one word per context, and grew the MQ byte buffer
+instead of appending to a list. Tier-1 passes now skip four-row stripes that
+hold no significant sample, no significant neighbour, or no insignificant
+sample, and address neighbours by index offset. The rate-control bisection
+encodes the fixed previous layers once and extends a copy of that packet state
+for each candidate threshold, and the estimate path counts code-block bytes
+instead of copying them. The classic decoder applies the same precomputed
+tables, stripe skips, and index arithmetic.
+
+The measured lossless encode time for `mono12-detail` fell from 55.3 ms to
+40.9-44.6 ms, and the measured lossy encode time for `mono12-smooth` from
+111.1 ms to 92.2-100.7 ms. All measured steps kept the encoded DICOM output
+byte-identical to the frozen `artifacts/j2k-baseline` files captured before the
+work, and `--compare --verify-only` qualified every operation for JPEG 2000
+Lossless and Lossy. Times are paired alternating batches on logical CPU 4 from
+the in-repository comparison harness; the reference side swung between 9.9 and
+14.8 ms for the same lossless case, so only absolute managed times across
+repeated runs are meaningful.
+
+Reproducing the HTJ2K rows exposed two defects that predate this work. The
+encoder emitted an odd-length Pixel Data fragment whenever the codestream was
+odd, which DICOM forbids and which stopped validation before any timing ran;
+the codec boundary now adds the single zero pad byte and HTJ2K Lossless
+qualifies all four operations with output identical to the reference. HTJ2K
+Lossy still disagrees with the reference decoder by one sample on the same
+stream for both cases, so its encode and decode rows remain unqualified. Both
+behaviors reproduce on `ae10347`. See `artifacts/j2k-r2a` through
+`artifacts/j2k-r2g` for the comparison outputs. The JPEG 2000 stage remains
+open: classic encode and decode are still 2.6-5.4 times the reference and the
+HTJ2K same-stream mismatch must be resolved before its stage can be measured.
+
 ## Order of Work
 
 Complete correctness, interoperability, and performance for every transfer
