@@ -109,6 +109,17 @@ jobs:
       #
       # The runner starts bash with -e, so `dotnet test` has to be guarded with
       # `|| code=$?`; otherwise the first abort ends the step before the retry.
+      - name: Diagnose native reference classes
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          for class in JpegDicomIntegrationTests JpegNativeFrameAlignmentTests JpegSequentialDctCodecTests JpegDctCodecRoundTripTests JpegLosslessCodecRoundTripTests JpegLsCodecRoundTripTests JpegLsColorTransformTests JpegLsRestartCodecTests Jpeg2000ClassicCodecRoundTripTests Jpeg2000DicomIntegrationTests RleCodecRoundTripTests NativeCodecsWorkerTests Jpeg2000HtNativeCompatibilityTests; do
+            code=0
+            dotnet test "$SOLUTION_PATH" --configuration "$CONFIGURATION" --no-build --verbosity minimal -- --filter-class "*.$class" || code=$?
+            echo "DIAG|$class|exit=$code"
+          done
+
       - name: Test
         shell: bash
         run: |
