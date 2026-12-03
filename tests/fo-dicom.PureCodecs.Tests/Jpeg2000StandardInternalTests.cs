@@ -222,7 +222,7 @@ public sealed class Jpeg2000StandardInternalTests
         var second = Create("FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard.Jpeg2000StandardTier1Encoder", 4, 4, 0, (byte)0);
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
 
-        foreach (var fieldName in new[] { "_zeroCodingContexts", "_signCodingContexts", "_signPredictions" })
+        foreach (var fieldName in new[] { "_zeroCodingContexts", "_signCodingTables", "_significanceMseDecrease", "_refinementMseDecrease" })
         {
             var field = first.GetType().GetField(fieldName, flags);
 

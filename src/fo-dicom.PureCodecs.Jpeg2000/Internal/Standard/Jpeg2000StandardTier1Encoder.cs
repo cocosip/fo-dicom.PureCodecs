@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 {
@@ -25,9 +26,16 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private const uint SignS = 0x4000;
         private const uint SignW = 0x8000;
         private const uint SignE = 0x10000;
+        /// <summary>
+        /// Per orientation and neighbor-significance nibble, the zero-coding context.
+        /// </summary>
         private static readonly byte[] _zeroCodingContexts = BuildZeroCodingContexts();
-        private static readonly byte[] _signCodingContexts = BuildSignCodingContexts();
-        private static readonly byte[] _signPredictions = BuildSignPredictions();
+        /// <summary>
+        /// Per neighbor significance/sign nibble pair, the sign context and prediction.
+        /// </summary>
+        private static readonly int[] _signCodingTables = BuildSignCodingTables();
+        private static readonly int[] _significanceMseDecrease = BuildSignificanceMseDecrease();
+        private static readonly int[] _refinementMseDecrease = BuildRefinementMseDecrease();
 
         private readonly int _width;
         private readonly int _height;
@@ -35,6 +43,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private readonly int[] _data;
         private readonly uint[] _flags;
         private readonly int _orientation;
+        private readonly int _generatorOrientation;
         private readonly byte _codeBlockStyle;
         private readonly int _level;
         private readonly int _qmfbid;
@@ -61,6 +70,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             _height = height;
             _stride = width + 2;
             _orientation = orientation;
+            _generatorOrientation = orientation == 1 ? 2 : orientation == 2 ? 1 : orientation;
             _codeBlockStyle = codeBlockStyle;
             _level = level;
             _qmfbid = qmfbid;
@@ -198,27 +208,35 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private void EncodeSignificancePropagation()
         {
-            for (var stripe = 0; stripe < _height; stripe += 4)
+            var flags = _flags;
+            var samples = _data;
+            var stride = _stride;
+            var width = _width;
+            var height = _height;
+            var bitPlane = _bitPlane;
+            var mq = Mq;
+            for (var stripe = 0; stripe < height; stripe += 4)
             {
-                for (var x = 0; x < _width; x++)
+                var rows = height - stripe < 4 ? height - stripe : 4;
+                for (var x = 0; x < width; x++)
                 {
-                    for (var dy = 0; dy < 4 && stripe + dy < _height; dy++)
+                    var index = ((stripe + 1) * stride) + x + 1;
+                    for (var dy = 0; dy < rows; dy++, index += stride)
                     {
-                        var y = stripe + dy;
-                        var index = ToIndex(x, y);
-                        var flags = _flags[index];
-                        if ((flags & Significant) != 0 || (flags & SigNeighbors) == 0)
+                        var flag = flags[index];
+                        if ((flag & Significant) != 0 || (flag & SigNeighbors) == 0)
                         {
                             continue;
                         }
 
-                        var significant = IsSignificant(index);
-                        Mq.Encode(significant ? 1 : 0, GetZeroCodingContext(flags));
-                        _flags[index] |= Visited;
-                        if (significant)
+                        var value = samples[index];
+                        var significant = ((value < 0 ? -value : value) >> bitPlane) & 1;
+                        mq.Encode(significant, GetZeroCodingContext(flag));
+                        flags[index] = flag | Visited;
+                        if (significant != 0)
                         {
                             _normalizedMseDecrease += GetNormalizedMseDecreaseForSignificance(index);
-                            SetSignificant(x, y, index);
+                            SetSignificant(x, stripe + dy, index);
                         }
                     }
                 }
@@ -227,23 +245,29 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private void EncodeMagnitudeRefinement()
         {
-            for (var stripe = 0; stripe < _height; stripe += 4)
+            var flags = _flags;
+            var samples = _data;
+            var stride = _stride;
+            var width = _width;
+            var height = _height;
+            var mq = Mq;
+            for (var stripe = 0; stripe < height; stripe += 4)
             {
-                for (var x = 0; x < _width; x++)
+                var rows = height - stripe < 4 ? height - stripe : 4;
+                for (var x = 0; x < width; x++)
                 {
-                    for (var dy = 0; dy < 4 && stripe + dy < _height; dy++)
+                    var index = ((stripe + 1) * stride) + x + 1;
+                    for (var dy = 0; dy < rows; dy++, index += stride)
                     {
-                        var y = stripe + dy;
-                        var index = ToIndex(x, y);
-                        var flags = _flags[index];
-                        if ((flags & Significant) == 0 || (flags & Visited) != 0)
+                        var flag = flags[index];
+                        if ((flag & Significant) == 0 || (flag & Visited) != 0)
                         {
                             continue;
                         }
 
                         _normalizedMseDecrease += GetNormalizedMseDecreaseForRefinement(index);
-                        Mq.Encode(MagnitudeBit(index), GetMagnitudeContext(flags));
-                        _flags[index] |= Refined;
+                        mq.Encode(MagnitudeBit(index), GetMagnitudeContext(flag));
+                        flags[index] = flag | Refined;
                     }
                 }
             }
@@ -326,9 +350,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private void SetSignificant(int x, int y, int index)
         {
             var signBit = _data[index] < 0 ? 1 : 0;
-            var signContext = GetSignContext(_flags[index]);
-            var signPrediction = GetSignPrediction(_flags[index]);
-            Mq.Encode(signBit ^ signPrediction, signContext);
+            var flags = _flags[index];
+            var signEntry = _signCodingTables[(int)(((flags >> 4) & 0x0F) | ((flags >> 9) & 0xF0))];
+            Mq.Encode(signBit ^ (signEntry >> 8), signEntry & 0xFF);
             if (signBit != 0)
             {
                 _flags[index] |= Sign;
@@ -362,42 +386,55 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private int GetNormalizedMseDecreaseForSignificance(int index)
         {
+            var bitPlane = _bitPlane > 6 ? _bitPlane - 6 : 0;
             var value = Abs(_data[index]);
-            return GetNormalizedMseDecreaseSignificance(value, Math.Max(0, _bitPlane - 6));
+            var lookup = bitPlane > 0 ? (value >> bitPlane) & 0x7F : value & 0x7F;
+            return _significanceMseDecrease[(bitPlane > 0 ? 128 : 0) + lookup];
         }
 
         private int GetNormalizedMseDecreaseForRefinement(int index)
         {
+            var bitPlane = _bitPlane > 6 ? _bitPlane - 6 : 0;
             var value = Abs(_data[index]);
-            return GetNormalizedMseDecreaseRefinement(value, Math.Max(0, _bitPlane - 6));
+            var lookup = bitPlane > 0 ? (value >> bitPlane) & 0x7F : value & 0x7F;
+            return _refinementMseDecrease[(bitPlane > 0 ? 128 : 0) + lookup];
         }
 
-        private static int GetNormalizedMseDecreaseSignificance(int value, int bitPlane)
+        private static int[] BuildSignificanceMseDecrease()
         {
-            var lookup = bitPlane > 0 ? (value >> bitPlane) & 0x7F : value & 0x7F;
-            var t = lookup / 64.0;
-            var u = t;
-            if (bitPlane == 0)
+            var table = new int[256];
+            for (var variant = 0; variant < 2; variant++)
             {
-                return QuantizeNormalizedMseDecrease(u, 0.0);
+                for (var lookup = 0; lookup < 128; lookup++)
+                {
+                    var t = lookup / 64.0;
+                    table[(variant << 7) | lookup] = variant == 0
+                        ? QuantizeNormalizedMseDecrease(t, 0.0)
+                        : QuantizeNormalizedMseDecrease(t, t - 1.5);
+                }
             }
 
-            var v = t - 1.5;
-            return QuantizeNormalizedMseDecrease(u, v);
+            return table;
         }
 
-        private static int GetNormalizedMseDecreaseRefinement(int value, int bitPlane)
+        private static int[] BuildRefinementMseDecrease()
         {
-            var lookup = bitPlane > 0 ? (value >> bitPlane) & 0x7F : value & 0x7F;
-            var t = lookup / 64.0;
-            if (bitPlane == 0)
+            var table = new int[256];
+            for (var variant = 0; variant < 2; variant++)
             {
-                return QuantizeNormalizedMseDecrease(t - 1.0, 0.0);
+                for (var lookup = 0; lookup < 128; lookup++)
+                {
+                    var t = lookup / 64.0;
+                    var value = variant == 0
+                        ? QuantizeNormalizedMseDecrease(t - 1.0, 0.0)
+                        : (lookup & 0x40) != 0
+                            ? QuantizeNormalizedMseDecrease(t - 1.0, t - 1.5)
+                            : QuantizeNormalizedMseDecrease(t - 1.0, t - 0.5);
+                    table[(variant << 7) | lookup] = value;
+                }
             }
 
-            var u = t - 1.0;
-            var v = (lookup & 0x40) != 0 ? t - 1.5 : t - 0.5;
-            return QuantizeNormalizedMseDecrease(u, v);
+            return table;
         }
 
         private static int QuantizeNormalizedMseDecrease(double u, double v)
@@ -486,9 +523,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private int GetZeroCodingContext(uint flags)
         {
-            var lookup = ZeroCodingLookup(flags);
-            var generatorOrientation = _orientation == 1 ? 2 : _orientation == 2 ? 1 : _orientation;
-            return _zeroCodingContexts[(generatorOrientation << 9) | lookup];
+            return _zeroCodingContexts[(_generatorOrientation << 8) | ((int)(flags >> 4) & 0xFF)];
         }
 
         private static int GetMagnitudeContext(uint flags)
@@ -501,94 +536,56 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return (flags & SigNeighbors) != 0 ? 15 : 14;
         }
 
-        private int GetSignContext(uint flags)
-        {
-            return _signCodingContexts[SignCodingLookup(flags)];
-        }
-
-        private int GetSignPrediction(uint flags)
-        {
-            return _signPredictions[SignCodingLookup(flags)];
-        }
-
-        private static int ZeroCodingLookup(uint flags)
-        {
-            var value = 0;
-            if ((flags & SigNW) != 0) value |= 1 << 0;
-            if ((flags & SigN) != 0) value |= 1 << 1;
-            if ((flags & SigNE) != 0) value |= 1 << 2;
-            if ((flags & SigW) != 0) value |= 1 << 3;
-            if ((flags & SigE) != 0) value |= 1 << 5;
-            if ((flags & SigSW) != 0) value |= 1 << 6;
-            if ((flags & SigS) != 0) value |= 1 << 7;
-            if ((flags & SigSE) != 0) value |= 1 << 8;
-            return value;
-        }
-
-        private static int SignCodingLookup(uint flags)
-        {
-            var value = 0;
-            if ((flags & SigW) != 0)
-            {
-                value |= 1 << 3;
-                if ((flags & SignW) != 0) value |= 1 << 0;
-            }
-
-            if ((flags & SigN) != 0)
-            {
-                value |= 1 << 1;
-                if ((flags & SignN) != 0) value |= 1 << 4;
-            }
-
-            if ((flags & SigE) != 0)
-            {
-                value |= 1 << 5;
-                if ((flags & SignE) != 0) value |= 1 << 2;
-            }
-
-            if ((flags & SigS) != 0)
-            {
-                value |= 1 << 7;
-                if ((flags & SignS) != 0) value |= 1 << 6;
-            }
-
-            return value;
-        }
-
         private static byte[] BuildZeroCodingContexts()
         {
-            var values = new byte[2048];
+            // The source index packs SigN, SigS, SigW, SigE, SigNW, SigNE, SigSW, SigSE
+            // from flag bits 4-11, so one lookup replaces eight flag tests.
+            var values = new byte[1024];
             for (var orientation = 0; orientation < 4; orientation++)
             {
-                for (var lookup = 0; lookup < 512; lookup++)
+                for (var source = 0; source < 256; source++)
                 {
-                    values[(orientation << 9) | lookup] = (byte)InitZeroCodingContext(lookup, orientation);
+                    values[(orientation << 8) | source] = (byte)InitZeroCodingContext(ZeroCodingLookup(source), orientation);
                 }
             }
 
             return values;
         }
 
-        private static byte[] BuildSignCodingContexts()
+        private static int ZeroCodingLookup(int source)
         {
-            var values = new byte[256];
-            for (var lookup = 0; lookup < values.Length; lookup++)
+            var value = 0;
+            if ((source & 0x01) != 0) value |= 1 << 1;
+            if ((source & 0x02) != 0) value |= 1 << 7;
+            if ((source & 0x04) != 0) value |= 1 << 3;
+            if ((source & 0x08) != 0) value |= 1 << 5;
+            if ((source & 0x10) != 0) value |= 1 << 0;
+            if ((source & 0x20) != 0) value |= 1 << 2;
+            if ((source & 0x40) != 0) value |= 1 << 6;
+            if ((source & 0x80) != 0) value |= 1 << 8;
+            return value;
+        }
+
+        private static int[] BuildSignCodingTables()
+        {
+            var values = new int[256];
+            for (var source = 0; source < values.Length; source++)
             {
-                values[lookup] = (byte)InitSignCodingContext(lookup);
+                var lookup = SignCodingLookup(source);
+                values[source] = InitSignCodingContext(lookup) | (InitSignPrediction(lookup) << 8);
             }
 
             return values;
         }
 
-        private static byte[] BuildSignPredictions()
+        private static int SignCodingLookup(int source)
         {
-            var values = new byte[256];
-            for (var lookup = 0; lookup < values.Length; lookup++)
-            {
-                values[lookup] = (byte)InitSignPrediction(lookup);
-            }
-
-            return values;
+            var value = 0;
+            if ((source & 0x01) != 0) { value |= 1 << 1; if ((source & 0x10) != 0) value |= 1 << 4; }
+            if ((source & 0x02) != 0) { value |= 1 << 7; if ((source & 0x20) != 0) value |= 1 << 6; }
+            if ((source & 0x04) != 0) { value |= 1 << 3; if ((source & 0x40) != 0) value |= 1 << 0; }
+            if ((source & 0x08) != 0) { value |= 1 << 5; if ((source & 0x80) != 0) value |= 1 << 2; }
+            return value;
         }
 
         private static int InitZeroCodingContext(int f, int orient)
@@ -810,7 +807,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         };
 
-        private readonly List<byte> _buffer = new List<byte> { 0 };
+        /// <summary>
+        /// One packed word per context-state byte: Qe in the low 16 bits, the next
+        /// MPS state in bits 16-23, and the next LPS state in bits 24-31.
+        /// </summary>
+        private static readonly int[] ContextTable = BuildContextTable();
+        private byte[] _buffer = new byte[1024];
         private readonly byte[] _contexts;
         private int _bp;
         private uint _a = 0x8000;
@@ -832,13 +834,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             Array.Clear(_contexts, 0, _contexts.Length);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Encode(int bit, int context)
         {
             var cx = _contexts[context];
-            var state = cx & 0x7F;
-            var mps = cx >> 7;
-            var qe = Qe[state];
-            if (bit == mps)
+            var entry = ContextTable[cx];
+            var qe = (uint)(entry & 0xFFFF);
+            if (bit == cx >> 7)
             {
                 _a -= qe;
                 if ((_a & 0x8000) == 0)
@@ -852,7 +854,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         _c += qe;
                     }
 
-                    _contexts[context] = (byte)(Nmps[state] | (mps << 7));
+                    _contexts[context] = (byte)((entry >> 16) & 0xFF);
                     Renorm();
                 }
                 else
@@ -872,8 +874,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     _a = qe;
                 }
 
-                var nextMps = Switch[state] != 0 ? 1 - mps : mps;
-                _contexts[context] = (byte)(Nlps[state] | (nextMps << 7));
+                _contexts[context] = (byte)((entry >> 24) & 0xFF);
                 Renorm();
             }
         }
@@ -903,11 +904,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
 
             var result = new byte[length];
-            for (var i = 0; i < length; i++)
-            {
-                result[i] = _buffer[i + 1];
-            }
-
+            Buffer.BlockCopy(_buffer, 1, result, 0, length);
             return result;
         }
 
@@ -929,7 +926,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private Jpeg2000StandardMqEncoder(Jpeg2000StandardMqEncoder source)
         {
-            _buffer = new List<byte>(source._buffer);
+            _buffer = (byte[])source._buffer.Clone();
             _contexts = (byte[])source._contexts.Clone();
             _bp = source._bp;
             _a = source._a;
@@ -937,6 +934,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             _ct = source._ct;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void Renorm()
         {
             while (_a < 0x8000)
@@ -951,13 +949,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void ByteOut()
         {
-            Ensure(_bp);
-            if (_buffer[_bp] == 0xFF)
+            if (_bp + 1 >= _buffer.Length)
+            {
+                Grow(_bp + 1);
+            }
+
+            var current = _buffer[_bp];
+            if (current == 0xFF)
             {
                 _bp++;
-                Ensure(_bp);
                 _buffer[_bp] = (byte)(_c >> 20);
                 _c &= 0xFFFFF;
                 _ct = 7;
@@ -967,19 +970,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             if ((_c & 0x8000000) == 0)
             {
                 _bp++;
-                Ensure(_bp);
                 _buffer[_bp] = (byte)(_c >> 19);
                 _c &= 0x7FFFF;
                 _ct = 8;
                 return;
             }
 
-            _buffer[_bp]++;
-            if (_buffer[_bp] == 0xFF)
+            current++;
+            _buffer[_bp] = current;
+            if (current == 0xFF)
             {
                 _c &= 0x7FFFFFF;
                 _bp++;
-                Ensure(_bp);
                 _buffer[_bp] = (byte)(_c >> 20);
                 _c &= 0xFFFFF;
                 _ct = 7;
@@ -987,18 +989,39 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
 
             _bp++;
-            Ensure(_bp);
             _buffer[_bp] = (byte)(_c >> 19);
             _c &= 0x7FFFF;
             _ct = 8;
         }
 
-        private void Ensure(int index)
+        private void Grow(int required)
         {
-            while (_buffer.Count <= index)
+            var size = _buffer.Length;
+            while (size <= required)
             {
-                _buffer.Add(0);
+                size <<= 1;
             }
+
+            var grown = new byte[size];
+            Buffer.BlockCopy(_buffer, 0, grown, 0, _bp + 1);
+            _buffer = grown;
+        }
+
+        private static int[] BuildContextTable()
+        {
+            var table = new int[256];
+            for (var state = 0; state < Qe.Length; state++)
+            {
+                var qe = (int)Qe[state];
+                for (var mps = 0; mps < 2; mps++)
+                {
+                    var nextMps = (Nmps[state] | (mps << 7)) << 16;
+                    var nextLps = (Nlps[state] | ((Switch[state] != 0 ? 1 - mps : mps) << 7)) << 24;
+                    table[(mps << 7) | state] = qe | nextMps | nextLps;
+                }
+            }
+
+            return table;
         }
     }
 }
