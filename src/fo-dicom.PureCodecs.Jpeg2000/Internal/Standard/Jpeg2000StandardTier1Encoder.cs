@@ -42,6 +42,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private readonly int _stride;
         private readonly int[] _data;
         private readonly uint[] _flags;
+        /// <summary>
+        /// Amount of significant samples in each four-row stripe, so passes can skip stripes
+        /// that cannot code anything while still producing the identical code-block segment.
+        /// </summary>
+        private readonly int[] _stripeSignificant;
+        private readonly int[] _stripeNeighborSignificant;
         private readonly int _orientation;
         private readonly int _generatorOrientation;
         private readonly byte _codeBlockStyle;
@@ -79,6 +85,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             _inputShift = inputShift;
             _data = new int[(width + 2) * (height + 2)];
             _flags = new uint[(width + 2) * (height + 2)];
+            _stripeSignificant = new int[(height + 3) / 4];
+            _stripeNeighborSignificant = new int[(height + 3) / 4];
         }
 
         public byte[] Encode(int[] data, int passCount)
@@ -121,6 +129,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             _mq = new Jpeg2000StandardMqEncoder(19);
             ResetMqContexts();
+
 
             var pass = 0;
             var passType = 2;
@@ -215,8 +224,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var height = _height;
             var bitPlane = _bitPlane;
             var mq = Mq;
+            var stripes = _stripeNeighborSignificant;
             for (var stripe = 0; stripe < height; stripe += 4)
             {
+                if (stripes[stripe >> 2] == 0)
+                {
+                    continue;
+                }
+
                 var rows = height - stripe < 4 ? height - stripe : 4;
                 for (var x = 0; x < width; x++)
                 {
@@ -251,8 +266,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var width = _width;
             var height = _height;
             var mq = Mq;
+            var stripes = _stripeSignificant;
             for (var stripe = 0; stripe < height; stripe += 4)
             {
+                if (stripes[stripe >> 2] == 0)
+                {
+                    continue;
+                }
+
                 var rows = height - stripe < 4 ? height - stripe : 4;
                 for (var x = 0; x < width; x++)
                 {
@@ -275,8 +296,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private void EncodeCleanup()
         {
+            var significantStripes = _stripeSignificant;
             for (var stripe = 0; stripe < _height; stripe += 4)
             {
+                var stripeRows = _height - stripe < 4 ? _height - stripe : 4;
+                if (significantStripes[stripe >> 2] >= stripeRows * _width)
+                {
+                    continue;
+                }
+
                 for (var x = 0; x < _width; x++)
                 {
                     var canRunLength = stripe + 3 < _height;
@@ -359,6 +387,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
 
             _flags[index] |= Significant;
+            var stripe = y >> 2;
+            _stripeSignificant[stripe]++;
+            _stripeNeighborSignificant[stripe] = 1;
+            if (stripe > 0)
+            {
+                _stripeNeighborSignificant[stripe - 1] = 1;
+            }
+
+            if (stripe + 1 < _stripeNeighborSignificant.Length)
+            {
+                _stripeNeighborSignificant[stripe + 1] = 1;
+            }
+
             UpdateNeighbors(x, y, index);
         }
 
@@ -706,16 +747,16 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var negative = (_flags[index] & Sign) != 0;
             if (!IsVerticallyCausalStripeBoundary(y))
             {
-                Mark(ToIndex(x, y - 1), SigS, negative ? SignS : 0);
-                _flags[ToIndex(x - 1, y - 1)] |= SigSE;
-                _flags[ToIndex(x + 1, y - 1)] |= SigSW;
+                Mark(index - _stride, SigS, negative ? SignS : 0);
+                _flags[index - _stride - 1] |= SigSE;
+                _flags[index - _stride + 1] |= SigSW;
             }
 
-            Mark(ToIndex(x, y + 1), SigN, negative ? SignN : 0);
-            Mark(ToIndex(x - 1, y), SigE, negative ? SignE : 0);
-            Mark(ToIndex(x + 1, y), SigW, negative ? SignW : 0);
-            _flags[ToIndex(x - 1, y + 1)] |= SigNE;
-            _flags[ToIndex(x + 1, y + 1)] |= SigNW;
+            Mark(index + _stride, SigN, negative ? SignN : 0);
+            Mark(index - 1, SigE, negative ? SignE : 0);
+            Mark(index + 1, SigW, negative ? SignW : 0);
+            _flags[index + _stride - 1] |= SigNE;
+            _flags[index + _stride + 1] |= SigNW;
         }
 
         private bool IsVerticallyCausalStripeBoundary(int y)

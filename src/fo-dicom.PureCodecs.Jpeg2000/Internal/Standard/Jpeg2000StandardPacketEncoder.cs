@@ -237,7 +237,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             public byte[] EncodePacket(IReadOnlyList<Jpeg2000EncodedBlock> blocks, int layerIndex)
             {
-                blocks = blocks ?? Array.Empty<Jpeg2000EncodedBlock>();
                 var header = new Jpeg2000PacketBitWriter();
                 header.WriteBit(1);
                 var body = new List<byte>();
@@ -251,6 +250,25 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 bytes.AddRange(header.Bytes);
                 bytes.AddRange(body);
                 return bytes.ToArray();
+            }
+
+            /// <summary>
+            /// Advances the packet state exactly like <see cref="EncodePacket"/> and returns the
+            /// packet length, without copying the code-block body that the caller would discard.
+            /// </summary>
+            public int MeasurePacketLength(IReadOnlyList<Jpeg2000EncodedBlock> blocks, int layerIndex)
+            {
+                blocks = blocks ?? Array.Empty<Jpeg2000EncodedBlock>();
+                var header = new Jpeg2000PacketBitWriter();
+                header.WriteBit(1);
+                var bodyLength = 0;
+                foreach (var band in _bands)
+                {
+                    bodyLength += EncodeBandLayer(header, null, blocks, band, layerIndex);
+                }
+
+                header.Align();
+                return header.Bytes.Count + bodyLength;
             }
 
             /// <summary>
@@ -286,13 +304,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 return false;
             }
 
-            private static void EncodeBandLayer(
+            private static int EncodeBandLayer(
                 Jpeg2000PacketBitWriter header,
-                List<byte> body,
+                List<byte>? body,
                 IReadOnlyList<Jpeg2000EncodedBlock> blocks,
                 BandPacketState band,
                 int layerIndex)
             {
+                var bodyLength = 0;
                 for (var i = 0; i < band.Count && band.Offset + i < blocks.Count; i++)
                 {
                     var block = blocks[band.Offset + i];
@@ -344,14 +363,23 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
                     header.WriteBit(0);
                     header.WriteBits(byteDelta, state.NumLenBits + FloorLog2(passDelta));
-                    for (var index = state.ByteLength; index < block.DataLength; index++)
+                    if (body != null)
                     {
-                        body.Add(block.Data[index]);
+                        for (var index = state.ByteLength; index < block.DataLength; index++)
+                        {
+                            body.Add(block.Data[index]);
+                        }
+                    }
+                    else
+                    {
+                        bodyLength += block.DataLength - state.ByteLength;
                     }
 
                     state.PassCount = block.PassCount;
                     state.ByteLength = block.DataLength;
                 }
+
+                return bodyLength;
             }
         }
 
