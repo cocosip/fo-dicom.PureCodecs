@@ -638,11 +638,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return emax;
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private static void DecodeSample(HtForwardSegmentReader reader, int[] coefficients, int index, int inf, int uq, int bit, int bitPlane, out uint vn)
         {
             if ((inf & (1 << (4 + bit))) == 0)
             {
-                coefficients[index] = 0;
                 vn = 0;
                 return;
             }
