@@ -21,5 +21,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         {
             return new DicomCodecException(message);
         }
+
+        /// <summary>
+        /// DICOM requires encapsulated Pixel Data fragments to have even length, so an odd
+        /// codestream gets the single trailing pad byte that readers ignore after EOC.
+        /// </summary>
+        public static byte[] PadToEvenLength(byte[] codestream)
+        {
+            if ((codestream.Length & 1) == 0)
+            {
+                return codestream;
+            }
+
+            var padded = new byte[codestream.Length + 1];
+            System.Buffer.BlockCopy(codestream, 0, padded, 0, codestream.Length);
+            return padded;
+        }
     }
 }

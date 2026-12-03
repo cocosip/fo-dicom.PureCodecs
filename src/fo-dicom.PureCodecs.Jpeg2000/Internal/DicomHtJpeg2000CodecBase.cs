@@ -53,7 +53,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         oldPixelData.GetFrame(frame).ToArrayCopy());
 
                     var encoded = _frameCodec.EncodeFrame(oldPixelData, sourceFrame, _lossy, tolerance, progressionOrder);
-                    newPixelData.AddFrame(CodecOutputBuffer.Create(encoded, oldPixelData.NumberOfFrames));
+                    newPixelData.AddFrame(CodecOutputBuffer.Create(
+                        Jpeg2000Binary.PadToEvenLength(encoded),
+                        oldPixelData.NumberOfFrames));
                 }
                 catch (Exception exception)
                 {

@@ -63,7 +63,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         jpeg2000Parameters.EncodeSignedPixelValuesAsUnsigned,
                         jpeg2000Parameters.Rate,
                         layerRates);
-                    newPixelData.AddFrame(CodecOutputBuffer.Create(encoded, oldPixelData.NumberOfFrames));
+                newPixelData.AddFrame(CodecOutputBuffer.Create(
+                    Jpeg2000Binary.PadToEvenLength(encoded),
+                    oldPixelData.NumberOfFrames));
                 }
                 catch (Exception exception)
                 {
