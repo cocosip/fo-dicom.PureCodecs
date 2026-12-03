@@ -557,6 +557,24 @@ reproduce on `ae10347`. See
 open: classic encode and decode are still 2.6-5.4 times the reference and the
 HTJ2K same-stream mismatch must be resolved before its stage can be measured.
 
+### JPEG 2000 Latest Checkpoint
+
+Measured with paired alternating batches on one machine, medians of a single
+paired run, because repeated runs of unchanged code swing by up to 40 percent:
+
+| Case | Encode | Decode |
+| --- | --- | --- |
+| Classic lossless | 42-52 ms, 2.8-4.2 times | 29-38 ms, 3.3-4.3 times |
+| HTJ2K lossless | 5.2-7.0 times | 2.9-4.7 times |
+| HTJ2K lossless RPCL | about 5 times, down from 30 | 4.7-5.1 times, down from 8 |
+
+Verification after the last change: 957 of 957 unit tests pass, JPEG 2000
+Lossless, JPEG 2000 Lossy, HTJ2K Lossless, and HTJ2K Lossless RPCL each report
+four qualified operations, the lossless encode output matches the frozen
+baseline byte for byte, and HTJ2K Lossy still shows the 18 and 8 single-step
+sample differences whose positions and counts are unchanged by the last three
+performance commits.
+
 ## Order of Work
 
 Complete correctness, interoperability, and performance for every transfer
