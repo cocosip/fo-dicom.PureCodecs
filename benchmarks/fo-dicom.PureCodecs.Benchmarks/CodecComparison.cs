@@ -105,7 +105,8 @@ internal static class CodecComparison
                     var pureDecoded = await DecodeAsync(a, "pure-stream", raw, encodedPure);
                     var referenceDecoded = await DecodeAsync(b, "reference-stream", raw, encodedReference, measure: bytes.Any(frame => frame.FirstDifference.HasValue)
                         || encodedPure.Layout != encodedReference.Layout);
-                    if (format.Syntax.IsLossy && format.Syntax != DicomTransferSyntax.JPEGLSNearLossless)
+                    if (pureDecoded is not null && referenceDecoded is not null
+                        && format.Syntax.IsLossy && format.Syntax != DicomTransferSyntax.JPEGLSNearLossless)
                     {
                         ProbeImage.CheckLossyEncoders(raw, pureDecoded, referenceDecoded, encodedPureLengths, encodedReferenceLengths);
                     }
@@ -117,7 +118,20 @@ internal static class CodecComparison
                     await ReportFailureAsync("validation", error);
                 }
 
-                async Task<ProbeImage> DecodeAsync(string input, string stream, ProbeImage? original, ProbeImage? encoded = null, bool measure = true)
+                async Task<ProbeImage?> DecodeAsync(string input, string stream, ProbeImage? original, ProbeImage? encoded = null, bool measure = true)
+                {
+                    try
+                    {
+                        return await DecodeCoreAsync(input, stream, original, encoded, measure);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        await ReportFailureAsync($"decode-{stream}", error);
+                        return null;
+                    }
+                }
+
+                async Task<ProbeImage> DecodeCoreAsync(string input, string stream, ProbeImage? original, ProbeImage? encoded, bool measure)
                 {
                     encoded ??= ProbeImage.Read(input, format.Syntax);
                     if (stream == "fixture")
@@ -188,13 +202,28 @@ internal static class CodecComparison
 
                 async Task<(string Pure, string Reference)> PairAsync(string input, DicomTransferSyntax target, string operation, string stem)
                 {
+                    var errors = new List<Exception>();
                     await RequestAsync(first);
                     await RequestAsync(second);
                     (first, second) = (second, first);
+                    if (errors.Count != 0)
+                    {
+                        throw new AggregateException($"Both workers attempted {operation}.", errors);
+                    }
                     return ($"{stem}-pure.dcm", $"{stem}-reference.dcm");
 
-                    async Task RequestAsync(ComparisonWorker worker) => await worker.SendAsync(
-                        new ComparisonWorker.Request(input, target.UID.UID, $"{stem}-{worker.Side}.dcm", 0), operation);
+                    async Task RequestAsync(ComparisonWorker worker)
+                    {
+                        try
+                        {
+                            await worker.SendAsync(new ComparisonWorker.Request(input, target.UID.UID,
+                                $"{stem}-{worker.Side}.dcm", 0), operation);
+                        }
+                        catch (Exception error) when (error is not OperationCanceledException)
+                        {
+                            errors.Add(error);
+                        }
+                    }
                 }
 
                 void ScheduleTiming(string input, DicomTransferSyntax target, string operation, bool? binaryEqual)

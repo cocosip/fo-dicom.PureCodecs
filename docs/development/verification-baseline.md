@@ -387,7 +387,8 @@ RLE and all sixteen JPEG profiles. Thirteen failures in other families remain.
 The published reference wrapper produces an invalid compressed YBR_FULL_422
 label for the original `ybr422` benchmark input. Its lossless decode path
 applies a color converter to compressed bytes and reaches a CharLS header
-error; PureCodecs rejects the invalid near-lossless label. These are public
+error; its near-lossless path fails in the color converter. PureCodecs rejects
+the invalid label in both syntaxes. These are public
 C# wrapper defects, not a demonstrated CharLS C/C++ algorithm defect.
 
 The retained [wrapper repair](reference-patches/fo-dicom-codecs-jpegls-color.patch)
@@ -399,6 +400,50 @@ exact original encoded payloads and same-stream decoded bytes. Scalar execution
 also passed all 23. This isolates the cause without changing the official run.
 The [repair reproduction procedure](codec-performance-validation.md#validating-a-reference-wrapper-repair)
 uses ordinary NuGet restore; no local reference binary is swapped into the runner.
+
+The current correctness-only rerun uses the complete, unchanged benchmark
+selection on logical CPU 20, with alternating worker order. Counts below are
+per syntax/profile and per original frame comparison; they include compressed
+fixtures. Missing decoded frames are failed public calls, not excluded passes.
+
+| Reference | Syntax | Profiles passed | Encoded frames exact | Same-stream decoded frames exact |
+| --- | --- | --- | --- | --- |
+| Published | Lossless | 11/12 | 12/12 | 24/25; one stream fails in both decoders |
+| Published | Near-lossless | 10/11 | 11/11 | 22/23; one stream fails in both decoders |
+| Wrapper repair | Lossless | 12/12 | 12/12 | 25/25 |
+| Wrapper repair | Near-lossless | 11/11 | 11/11 | 23/23 |
+
+The repaired run also verifies direct `IDicomCodec` output against each
+worker's `DicomTranscoder` output. With `DOTNET_EnableHWIntrinsic=0`, the same
+23/23 profiles and 48/48 decoded-frame comparisons pass. All six native assets
+in the complete repair package are byte-identical to the official assets;
+only the upstream C# wrapper changes. Eight additional two-frame color checks
+pass for YBR_FULL_422, YBR_FULL, planar YBR_FULL, and conforming compressed
+YBR_FULL, each with NEAR=0 and NEAR=2.
+
+Raw evidence is in `artifacts/codec-comparison/jpegls-correctness-summary.json`
+and its `jpegls-correctness-{official,repaired,repaired-scalar}-{lossless,near}`
+directories. The current published-package suite passes **1047/1047** tests
+(742 managed, 305 reference, zero skips). Four new 12/16-bit RGB cases extend
+the exact encoder and four-way decoder checks; the shared fixture helper now
+sets the matching 8/16-bit container width. The paired runner preserves both
+decoder errors rather than stopping at the first one.
+The shared runner change also passes all 16/16 JPEG profiles in a fresh
+correctness-only run under `artifacts/codec-comparison/jpegls-correctness-runner-jpeg*`.
+
+Reproduce the published runs after an ordinary Release benchmark build:
+
+```powershell
+dotnet run --project benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release --no-build -- --compare --full --format jpegls_lossless --verify-only --cpu 20 --output artifacts/codec-comparison/jpegls-official-new-lossless
+dotnet run --project benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release --no-build -- --compare --full --format jpegls_near_lossless --verify-only --cpu 20 --reference-first --output artifacts/codec-comparison/jpegls-official-new-near
+```
+
+For the repaired package, follow the procedure above and run its separately
+published benchmark with the same arguments plus `--frame-timing`. Repeat with
+`DOTNET_EnableHWIntrinsic=0` for the scalar path. Restore the ordinary benchmark
+with a normal Release build afterward. These are correctness results only;
+the published package's two failures keep formal acceptance open, and no new
+performance acceptance is claimed.
 
 ### HTJ2K capacity, color and rounding
 
@@ -470,7 +515,7 @@ The `Requires=NativeReference` tests compare against the `fo-dicom.Codecs`
 native codecs. They require Windows because the reference native libraries
 corrupt the process heap on Linux, so the Linux CI gate excludes them. On
 Windows, run them with `--filter-trait "Requires=NativeReference"` instead of
-`--filter-not-trait`. The current split is 742 pure-codec tests and 301
+`--filter-not-trait`. The current split is 742 pure-codec tests and 305
 reference-comparison tests; run the two halves in separate processes, because
 mixing them in one process lets the reference heap corruption abort the host
 intermittently.

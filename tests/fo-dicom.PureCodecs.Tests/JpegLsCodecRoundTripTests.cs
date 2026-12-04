@@ -41,6 +41,10 @@ public sealed class JpegLsCodecRoundTripTests
     [InlineData(16, 2, 1)]
     [InlineData(8, 0, 3)]
     [InlineData(8, 2, 3)]
+    [InlineData(12, 0, 3)]
+    [InlineData(12, 2, 3)]
+    [InlineData(16, 0, 3)]
+    [InlineData(16, 2, 3)]
     [InlineData(8, 3, 1)]
     [InlineData(12, 3, 1)]
     [InlineData(16, 3, 1)]
@@ -81,6 +85,7 @@ public sealed class JpegLsCodecRoundTripTests
                 : DicomPixelDataFixtures.CreateMonochrome16(rows: rows, columns: columns, frame: bytes);
         dataset.AddOrUpdate(DicomTag.BitsStored, (ushort)precision);
         dataset.AddOrUpdate(DicomTag.HighBit, (ushort)(precision - 1));
+        dataset.AddOrUpdate(DicomTag.BitsAllocated, (ushort)(precision <= 8 ? 8 : 16));
         var source = DicomPixelData.Create(dataset);
         var syntax = near == 0 ? DicomTransferSyntax.JPEGLSLossless : DicomTransferSyntax.JPEGLSNearLossless;
         IDicomCodec pure = near == 0 ? new DicomJpegLsLosslessCodec() : new DicomJpegLsNearLosslessCodec();

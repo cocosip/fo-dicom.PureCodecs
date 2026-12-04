@@ -64,7 +64,10 @@ qualification under the [encoded output rules](#encoded-output-checks).
 - A failed public call, different encoded/decoded bytes, mismatched layout or
   pixels, or invalid generated
   codestream fails that validation row. Timing requires the corresponding
-  correctness checks to pass. Later cases continue in isolated workers.
+  correctness checks to pass. Both workers attempt each paired qualification
+  call, even when the first fails; both errors are retained. A failed decode
+  pair does not prevent checking the other encoder's original stream. Later cases
+  continue in isolated workers.
   `--verify-only` runs the same checks with no performance measurements.
 
 ## Execution Workflow
@@ -415,6 +418,10 @@ To reproduce a repair comparison:
 1. Export upstream `Codec`, `Platform/fo-dicom`, `LICENSE.txt` and `README.md`
    into a separate temporary directory. Apply the patch there using
    `git apply --unidiff-zero --ignore-space-change`. Preserve local checkouts.
+   When exporting under this repository's `artifacts`, isolate the upstream
+   project from the parent's build properties with an empty
+   `Directory.Build.props` and use `-p:ManagePackageVersionsCentrally=false`
+   for packing. Do not export signing keys.
 2. Give the exported packaging project a unique prerelease version. Include
    the unchanged, normally restored official native assets in the package:
 
@@ -427,10 +434,17 @@ To reproduce a repair comparison:
 
 3. Run `dotnet pack <project> -c Release -p:SignAssembly=false -o <feed>`.
    Verify a complete managed library and all six official native assets;
-   do not export signing keys or build native sources.
+   compare those assets byte for byte with the official package. Keep
+   `AssemblyVersion` and `FileVersion` numeric when `Version` is a prerelease.
+   Do not build native sources.
 4. Add that feed and nuget.org to a temporary NuGet.Config. Temporarily select
    the repair via the central `PackageVersion`, restore with `--configfile`,
    then publish the benchmark into a separate artifact directory.
+   Alternatively copy `Directory.Packages.props` into the artifact feed,
+   select the repair there, and publish with
+   `-p:DirectoryPackagesPropsPath=<absolute-copy-path>` and
+   `-p:RestoreConfigFile=<absolute-config-path>`; this leaves the tracked
+   dependency declaration unchanged.
 5. Run the same original cases through the public APIs. Keep published and
    repaired results separate. Do not replace DLLs, rewrite tags, edit streams
    or classify results using package/runtime identity.
