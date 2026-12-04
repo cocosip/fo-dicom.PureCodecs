@@ -55,7 +55,8 @@ checks that negative contract. All other original profiles remain in the
 matrix, including failed reference calls. Multiple frames stay in their
 original dataset; the benchmark reports time per dataset/API call.
 
-The [expanded validation report](../../../docs/development/jpegls-research-2026-12-04.md)
-records exact encoded bytes, both decoders on each original stream, and the
-unresolved reference YBR failures. The earlier seven-case JPEG-LS selection
-was narrower than these supplied files and is not full-matrix acceptance.
+The [maintained verification baseline](../../../docs/development/verification-baseline.md)
+records current exact encoded-byte and same-stream decoder comparisons,
+including unresolved public reference failures. Follow the
+[comparison procedure](../../../docs/development/codec-performance-validation.md)
+for complete-matrix qualification and paired timings.

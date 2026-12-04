@@ -134,23 +134,38 @@ Validation has three independent layers:
 2. Committed fixtures exercise standard external codestream decoding and
    reference-produced HT block vectors.
 3. Process-isolated workers compare complete DICOM datasets through public
-   `fo-dicom.Codecs` APIs in both directions. Lossless assertions are exact;
-   lossy assertions use the pre-measured fixed tolerance.
+   `fo-dicom.Codecs` APIs in both directions. Every syntax requires exact
+   encoded frame bytes and exact same-stream decoded Pixel Data. Lossy error
+   relative to the original source uses the fixed source-reconstruction limits.
+
+## Output Buffers and Legacy Padding
+
+Published frame buffers own exactly the bytes written by the codec. A rented
+buffer's capacity is not an encoded length; copy actual output into owned
+storage before returning a pooled array. The same rule applies to decoded
+pixels. DICOM encapsulation adds one zero byte only for odd encoded lengths.
+
+Decoding follows tile-part boundaries to structural EOC and can tolerate
+legacy trailing zeros or stale bytes without changing the supplied buffer.
+A later fake EOC in that tail must not replace the structural endpoint.
+Regression cases cover all three HTJ2K syntaxes with 64 KiB tails. Newly
+encoded frames must still satisfy the strict zero-or-one alignment rule.
+
+Reference output-capacity errors are distinct from padding. An upstream native
+bridge must receive destination capacity independently of raw source length,
+check before copying and report required output size for retry. A compressed
+image can exceed its raw size; increasing a C# rental alone cannot correct a
+native comparison against source length. Any upstream repair is validated as
+a complete NuGet package through its public API, under the reference boundary.
 
 ## Recorded Verification
 
-The 2026-11-05 Release run recorded `934/934` tests passing with no skipped
-tests. The same run recorded `12/12` passing formats and `114/114` passing
-complete-dataset rows in the twelve-format interoperability matrix, including
-bidirectional `.201`, `.202`, and `.203` rows against `fo-dicom.Codecs` 6.0.0.
-
-The matrix runs each format in a bounded child process through the public C#
-APIs of the normally restored `fo-dicom.Codecs` package. Lossless rows require
-exact decoded bytes; `.203` uses the recorded lossy tolerance. A failed row
-exits the worker nonzero and is never skipped, downgraded, or reconstructed.
-
-Reproduce the baseline with the commands in the
-[verification baseline](../development/verification-baseline.md).
+Current cross-codec results, failures and reproducible commands are maintained
+in the [verification baseline](../development/verification-baseline.md).
+Lossless comparisons require exact source bytes. Every syntax requires exact
+encoded and same-stream decoded bytes; lossy source reconstruction additionally
+uses fixed quality/error limits. Failed public calls or
+metadata/sample disagreements remain failures, independent of valid padding.
 
 ## Maintenance Rules
 

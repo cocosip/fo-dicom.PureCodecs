@@ -145,9 +145,9 @@ See the [fixture commands](benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonF
 to rebuild selected DICOM files or export a single frame and its pixel layout.
 
 The performance gates are `1.00` for RLE and `1.20` for all other codecs.
-The [JPEG checkpoint](docs/development/codec-performance-validation.md#jpeg-x64-frame-gate)
-records all 36 curated Windows x64 frame timings. The highest ratio was
-1.1604 for Baseline decoding the native grayscale stream.
+The [current benchmark results](docs/development/verification-baseline.md#current-results)
+record complete-matrix correctness, binary comparisons and paired timings,
+including failures and cases requiring a performance retest.
 
 The managed-codec performance suite measures codec-boundary and
 `DicomTranscoder` encode/decode costs for the bundled RLE, JPEG, JPEG-LS, and

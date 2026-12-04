@@ -69,12 +69,13 @@ internal static class CodecComparison
                 var format = entry.Format;
                 var prefix = Path.Combine(options.Output, $"{entry.Name}-{format.Name}");
                 var qualified = new List<Func<Task>>();
+                var failed = false;
                 try
                 {
                     if (entry.IsCompressed)
                     {
                         await DecodeAsync(entry.Path, "fixture", original: null);
-                        timings.AddRange(qualified);
+                        if (!failed) { timings.AddRange(qualified); }
                         continue;
                     }
 
@@ -92,6 +93,10 @@ internal static class CodecComparison
                     await report.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Binary = bytes,
                         PureLayout = encodedPure.Layout, ReferenceLayout = encodedReference.Layout,
                         PureFragments = encodedPure.FragmentLengths, ReferenceFragments = encodedReference.FragmentLengths }));
+                    if (bytes.Any(frame => frame.FirstDifference.HasValue))
+                    {
+                        await ReportFailureAsync("encode-binary", new InvalidDataException("Encoders produced different original frame bytes."));
+                    }
                     ProbeImage.CheckEncodeLayout(source, encodedPure);
                     ProbeImage.CheckEncodeLayout(source, encodedReference);
                     var encodedPureLengths = await CheckCodestreamAsync(encodedPure, "pure", generated: true);
@@ -104,13 +109,8 @@ internal static class CodecComparison
                     {
                         ProbeImage.CheckLossyEncoders(raw, pureDecoded, referenceDecoded, encodedPureLengths, encodedReferenceLengths);
                     }
-                    if (IsJpegLs() && bytes.Any(frame => frame.FirstDifference.HasValue))
-                    {
-                        throw new InvalidDataException("Matched JPEG-LS encoders produced different frame bytes.");
-                    }
-
                     ScheduleTiming(entry.Path, format.Syntax, "encode", bytes.All(frame => !frame.FirstDifference.HasValue));
-                    timings.AddRange(qualified);
+                    if (!failed) { timings.AddRange(qualified); }
                 }
                 catch (Exception error) when (error is not OperationCanceledException)
                 {
@@ -134,23 +134,24 @@ internal static class CodecComparison
                         entry.Name, Format = format.Name, Stream = stream, DecodedBinary = decodedBytes,
                         PureLayout = decodedPure.Layout, ReferenceLayout = decodedReference.Layout
                     }));
-                    ProbeImage.CheckGeometry(encoded, decodedPure);
-                    var difference = ProbeImage.CheckDecoded(decodedPure, decodedReference, original, format.Syntax);
-                    if (IsJpegLs() && decodedBytes.Any(frame => frame.FirstDifference.HasValue))
+                    try
                     {
-                        throw new InvalidDataException("JPEG-LS decoders produced different bytes on the same input.");
+                        ProbeImage.CheckGeometry(encoded, decodedPure);
+                        var difference = ProbeImage.CheckDecoded(decodedPure, decodedReference, original, format.Syntax);
+                        if (decodedBytes.Any(frame => frame.FirstDifference.HasValue))
+                        {
+                            throw new InvalidDataException("Decoders produced different native frame bytes on the same input.");
+                        }
+                        await report.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Stream = stream, SameStreamMaximumDifference = difference }));
+                        if (measure) { ScheduleTiming(input, RawSyntax, $"decode-{stream}", null); }
                     }
-                    await report.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Stream = stream, SameStreamMaximumDifference = difference }));
-                    if (measure)
+                    catch (Exception error) when (error is not OperationCanceledException)
                     {
-                        ScheduleTiming(input, RawSyntax, $"decode-{stream}", null);
+                        await ReportFailureAsync($"decode-{stream}", error);
                     }
 
                     return decodedReference;
                 }
-
-                bool IsJpegLs() => format.Syntax == DicomTransferSyntax.JPEGLSLossless
-                    || format.Syntax == DicomTransferSyntax.JPEGLSNearLossless;
 
                 async Task<int[]> CheckCodestreamAsync(ProbeImage encoded, string stream, bool generated)
                 {
@@ -234,6 +235,7 @@ internal static class CodecComparison
 
                 async Task ReportFailureAsync(string operation, Exception error)
                 {
+                    failed = true;
                     problems++;
                     Console.WriteLine($"{entry.Name}\t{format.Name}\t{operation}\t\t\t\tfailed: {error.Message}");
                     await report.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Operation = operation, Error = error.Message }));

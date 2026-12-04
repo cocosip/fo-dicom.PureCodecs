@@ -93,9 +93,9 @@ before selecting Near-Lossless.
 Matched default encodes use the reference's header layout: omit redundant
 default LSE presets through 12-bit precision and explicitly emit presets
 above 12 bits. Public API regression cases require identical original frame
-bytes for these matched lossless and near-lossless profiles. This header
-decision is recorded in the
-[2026-12-04 optimization report](../development/jpegls-optimization-2026-12-04.md#encoding-compatibility-decision).
+bytes for these matched lossless and near-lossless profiles. Redundant preset
+signaling changes header length without changing entropy data;
+the policy is part of the matched-profile binary compatibility contract.
 
 ## Encoding Design
 
@@ -272,8 +272,9 @@ The current implementation is fully managed and lives in `fo-dicom.PureCodecs.Jp
   interval. Raw byte/word encoding and direct final-byte decoding avoid
   whole-frame integer expansion when an inverse HP transform is unnecessary.
   Local entropy state and portable runtime-selected vector packing/run search
-  preserve the scalar algorithm and exact encoded bytes. See the
-  [row-processing validation](../development/jpegls-row-processing-2026-12-04.md).
+  preserve the scalar algorithm and exact encoded bytes, with automatic runtime
+  dispatch and a scalar fallback. Gradient-table indexing uses bounded
+  reconstructed samples, including when source containers contain unused high bits.
 - The encoder emits non-interleaved monochrome scans, sample-interleaved RGB scans, or line-interleaved scans according to the DICOM component layout. The decoder also accepts standard non-interleaved color codestreams containing one SOS scan per component, snapshots the effective LSE preset for each scan, and places decoded samples according to component selectors and the target planar layout; this path is validated with `fo-dicom.Codecs`/CharLS.
 - Before encoding, supported planar RGB is normalized through fo-dicom's planar-to-interleaved converter, then 8-bit `YBR_FULL` is independently normalized to RGB. Interleaved 8-bit `YBR_FULL_422` is normalized to RGB; planar `YBR_FULL_422` is rejected explicitly. Converted output is labeled interleaved RGB, including exact frame-length handling for odd-width `YBR_FULL_422` input. Interleaved `YBR_FULL` in 16-bit containers retains its original component domain and label. These paths are covered by public codec tests and original reference-generated component-stream fixtures.
 - Line interleave follows the CharLS state model: regular contexts and run interruption contexts are shared for the scan, while run index and left-edge line state are maintained per component.
@@ -288,3 +289,17 @@ The current implementation is fully managed and lives in `fo-dicom.PureCodecs.Jp
 - Unsupported photometric interpretations, unsupported bit depths, invalid NEAR values, and malformed marker streams fail with managed `DicomCodecException`.
 - Legal multi-scan color streams containing one non-interleaved SOS per
   component remain supported.
+
+## DICOM Color Responsibility
+
+fo-dicom owns tag access and the transcoder lifecycle. The codec adapter owns
+PhotometricInterpretation and PlanarConfiguration changes caused by its own
+pixel conversion; the transcoder does not infer those changes. The scan engine
+processes component values independently of DICOM color labels.
+
+[DICOM PS3.5 section 8.2.3](https://dicom.nema.org/medical/dicom/current/output/chtml/part05/sect_8.2.3.html)
+permits RGB and YBR_FULL for JPEG-LS, but not
+compressed YBR_FULL_422. Three components do not establish a color domain.
+Reject an invalid compressed label before publishing decoded output rather
+than guessing RGB. Valid interleaved YBR_FULL in 16-bit containers retains
+its components and label and never enters an 8-bit color converter.

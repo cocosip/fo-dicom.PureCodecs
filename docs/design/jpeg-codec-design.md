@@ -263,7 +263,9 @@ JPEG is complete when:
 - All four JPEG transfer syntaxes are registered by `PureTranscoderManager`.
 - Encode and decode are implemented without native dependencies.
 - Lossless transfer syntaxes pass exact byte equality tests for supported data.
-- Lossy transfer syntaxes pass agreed tolerance tests.
+- Lossy source reconstructions pass agreed quality/error limits.
+- Both encoders produce exact frame bytes on matched inputs/settings, and both
+  decoders produce exact Pixel Data on each identical stream, for every syntax.
 - Efferent JPEG acceptance samples transcode, inverse transcode, and render.
 - Invalid JPEG streams fail with managed exceptions.
 
@@ -300,4 +302,7 @@ Known limitations:
 - Progressive JPEG, arithmetic coding, and CMYK/YCCK are not implemented.
 - Native bidirectional interoperability is exercised by the non-HTJ2K worker
   matrix for Process 1, Process 2/4, Process 14, and Process 14 SV1, with exact
-  decoded output for lossless syntaxes and tolerance checks for lossy syntaxes.
+  decoded output for lossless syntaxes and source-error checks for lossy syntaxes.
+  Exact same-stream and encoded-byte alignment remains required for every syntax;
+  current unresolved differences are listed in the
+  [verification baseline](../development/verification-baseline.md#current-results).

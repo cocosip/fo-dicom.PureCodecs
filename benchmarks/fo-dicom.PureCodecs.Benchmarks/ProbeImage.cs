@@ -59,21 +59,18 @@ internal sealed record ProbeImage(ProbeImage.PixelLayout Layout, byte[][] Frames
             throw new InvalidDataException($"Decoders returned different layouts: {pure.Layout} versus {reference.Layout}.");
         }
 
-        var limit = syntax == DicomTransferSyntax.JPEGProcess1 || syntax == DicomTransferSyntax.JPEGProcess2_4
-            ? pure.Layout.BitsStored <= 8 ? 2 : 16
-            : syntax == DicomTransferSyntax.JPEG2000Lossy ? 1 : 0;
         var differences = CompareSamples(pure, reference);
         var maximum = differences.Max(result => result.Maximum);
-        if (maximum > limit)
+        if (maximum != 0)
         {
             var changed = differences.Sum(result => result.Changed);
             throw new InvalidDataException(
-                $"Same-stream maximum decoded sample difference {maximum} exceeds {limit} ({changed} samples changed). {string.Join("; ", differences.Select(result => result.Positions).Where(text => text.Length > 0))}");
+                $"Same-stream maximum decoded sample difference {maximum} exceeds 0 ({changed} samples changed). {string.Join("; ", differences.Select(result => result.Positions).Where(text => text.Length > 0))}");
         }
 
-        if (!syntax.IsLossy && !ExactSamples(pure, reference))
+        if (!ExactSamples(pure, reference))
         {
-            throw new InvalidDataException("Lossless decoders returned different native pixel bytes for the same stream.");
+            throw new InvalidDataException("Decoders returned different native pixel bytes for the same stream.");
         }
 
         if (source is not null)

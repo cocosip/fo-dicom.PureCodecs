@@ -277,7 +277,9 @@ The test suite is built from four layers:
 The `fo-dicom.Codecs` tests are useful but not sufficient because some of them only check that conversion does not throw and that pixel data exists. `fo-dicom.PureCodecs` adds stronger checks:
 
 - Exact byte equality for lossless round-trips.
-- Tolerance checks for lossy round-trips.
+- Fixed source-reconstruction error checks for lossy round-trips.
+- Exact encoded frame bytes from both implementations on matched raw inputs/settings.
+- Exact final Pixel Data from both decoders on each identical stream, including lossy syntaxes.
 - Frame count preservation.
 - Required DICOM tags after compression.
 - Photometric interpretation changes when conversion is expected.
