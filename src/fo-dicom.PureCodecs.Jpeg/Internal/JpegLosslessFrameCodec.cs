@@ -532,11 +532,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             }
 
             var output = new byte[sampleCount * 2];
-            for (var index = 0; index < sampleCount; index++)
-            {
-                output[index * 2] = (byte)samples[index];
-                output[index * 2 + 1] = (byte)(samples[index] >> 8);
-            }
+            JpegSamplePacking.PackLittleEndianWords(samples, sampleCount, output, 0);
 
             return output;
         }

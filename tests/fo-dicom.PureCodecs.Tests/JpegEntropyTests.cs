@@ -169,4 +169,56 @@ public sealed class JpegEntropyTests
 
         Assert.Equal(new byte[] { 0b0001_1001 }, writer.ToArray());
     }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(12)]
+    [InlineData(16)]
+    public void Buffered_lossless_differences_preserve_stuffed_bytes_and_short_tail(int precision)
+    {
+        var table = JpegHuffmanTable.Build(new byte[] { 1, 1, 1, 1 }, new byte[] { 0, 1, 8, 16 });
+        var differences = new[] { 0, 1, -1 }.Concat(Enumerable.Repeat(255, 8)).Concat(new[] { -255, 0, 1 }).ToArray();
+        var writer = new JpegEntropyBitWriter();
+        foreach (var difference in differences)
+        {
+            var category = difference == 0 ? 0 : Math.Abs(difference) == 1 ? 1 : 8;
+            table.Encode(writer, category);
+            writer.WriteBits(difference < 0 ? difference + (1 << category) - 1 : difference, category);
+        }
+
+        if (precision == 16)
+        {
+            table.Encode(writer, 16);
+        }
+
+        var data = writer.ToArray();
+        Assert.Contains((byte)0xFF, data);
+        var reader = new JpegEntropyBitReader(new ArraySegment<byte>(data), readAhead: true);
+        var bits = reader.BufferedBits;
+        var available = reader.BufferedBitCount;
+        var lookup = table.GetLosslessDifferences(precision);
+        foreach (var difference in differences)
+        {
+            Assert.Equal(difference, table.DecodeLosslessDifference(reader, lookup, precision, ref bits, ref available));
+        }
+
+        if (precision == 16)
+        {
+            Assert.Equal(32768, table.DecodeLosslessDifference(reader, lookup, precision, ref bits, ref available));
+        }
+
+        reader.SetBufferedBits(bits, available);
+        Assert.Throws<DicomCodecException>(() => reader.ReadBits(16));
+    }
+
+    [Fact]
+    public void Buffered_lossless_difference_rejects_category_above_precision()
+    {
+        var table = JpegHuffmanTable.Build(new byte[] { 1 }, new byte[] { 10 });
+        var reader = new JpegEntropyBitReader(new byte[4]);
+        var bits = 0UL;
+        var available = 0;
+        Assert.Throws<DicomCodecException>(() =>
+            table.DecodeLosslessDifference(reader, table.GetLosslessDifferences(8), 8, ref bits, ref available));
+    }
 }

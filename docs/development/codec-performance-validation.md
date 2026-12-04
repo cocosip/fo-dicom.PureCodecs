@@ -74,8 +74,31 @@ met the timing, correctness, and regression gates on Windows x64. The
 The highest aggregated ratio was 1.1604. Release regression passed 964/964
 and complete-dataset interoperability passed 114/114. JPEG remains the
 current stage. The pinned 6.0.0 public API fails to encode Baseline
-`mono8-flat`, and ARM64 hardware verification is pending. Resume at those
-two open checks before advancing to JPEG-LS.
+`mono8-flat`; this failed interoperability row remains open before JPEG-LS
+stage acceptance. ARM64 hardware verification is a separate coverage note.
+
+The [2026-12-04 optimization report](codec-optimization-2026-12-04.md)
+records a later public API comparison on logical CPU 20, six independent
+alternating rounds, and a separate high-count retest. All 27 qualified JPEG
+operations remain below 1.20x. The reference Baseline `mono8-flat` encode
+failure remains open. SIMD execution automatically follows runtime capability
+and vector width, with a scalar fallback. An unavailable ARM64 host is a
+coverage note, not a prerequisite for work or acceptance on the current host;
+the outstanding stage blocker is the public reference encode failure.
+
+To reproduce independent process rounds with the frozen corpus, build the
+standalone benchmark in Release, then run:
+
+```powershell
+.\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_baseline,jpeg_process2_4,jpeg_lossless_14,jpeg_lossless_sv1 -Cpu 20 -Rounds 6 -Runs 63 -Output artifacts/codec-comparison/jpeg-paired
+```
+
+Omit `-Cpu` to select the second-last available logical CPU. The script runs
+one implementation at a time on that CPU, reverses the starting side each
+process round, saves the host settings and frozen fixture hashes, and retains
+both ordered timing batches. It reports weighted encode means, decode
+medians, both mean times, and paired-batch spread. Validation failures,
+missing fixtures or rounds, and required retests prevent a successful exit.
 
 1. **Choose the first open stage.** Read the latest stage report if one is
    available. Begin with RLE for the first run and use the order below for

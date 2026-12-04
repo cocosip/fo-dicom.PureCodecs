@@ -472,6 +472,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             var firstTable = tables[0];
             var secondTable = tables[1];
             var thirdTable = tables[2];
+            var firstDifferences = firstTable.GetLosslessDifferences(precision);
+            var secondDifferences = secondTable.GetLosslessDifferences(precision);
+            var thirdDifferences = thirdTable.GetLosslessDifferences(precision);
+            var bits = reader.BufferedBits;
+            var available = reader.BufferedBitCount;
             var first = 1 << (precision - 1);
             var second = first;
             var third = first;
@@ -499,14 +504,16 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                         third = samples[previous + 2];
                     }
 
-                    first = ReconstructSample(first + firstTable.DecodeLosslessDifference(reader, precision), precision, maximum);
-                    second = ReconstructSample(second + secondTable.DecodeLosslessDifference(reader, precision), precision, maximum);
-                    third = ReconstructSample(third + thirdTable.DecodeLosslessDifference(reader, precision), precision, maximum);
+                    first = ReconstructSample(first + firstTable.DecodeLosslessDifference(reader, firstDifferences, precision, ref bits, ref available), precision, maximum);
+                    second = ReconstructSample(second + secondTable.DecodeLosslessDifference(reader, secondDifferences, precision, ref bits, ref available), precision, maximum);
+                    third = ReconstructSample(third + thirdTable.DecodeLosslessDifference(reader, thirdDifferences, precision, ref bits, ref available), precision, maximum);
                     samples[index] = first;
                     samples[index + 1] = second;
                     samples[index + 2] = third;
                 }
             }
+
+            reader.SetBufferedBits(bits, available);
         }
 
         private static void DecodeMonochrome(JpegEntropyBitReader reader, JpegHuffmanTable table, int[] samples,

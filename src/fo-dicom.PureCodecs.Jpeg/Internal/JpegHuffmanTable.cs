@@ -380,6 +380,35 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             return DecodeLongLosslessDifference(reader, samplePrecision);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int DecodeLosslessDifference(JpegEntropyBitReader reader, int[]? differences, int samplePrecision,
+            ref ulong bits, ref int available)
+        {
+            if (differences != null && available >= LookaheadBits)
+            {
+                var entry = differences[(int)(bits >> (64 - LookaheadBits))];
+                var length = entry & 15;
+                if (length != 0)
+                {
+                    bits <<= length;
+                    available -= length;
+                    return entry >> 4;
+                }
+            }
+
+            return DecodeBufferedLosslessDifference(reader, samplePrecision, ref bits, ref available);
+        }
+
+        private int DecodeBufferedLosslessDifference(JpegEntropyBitReader reader, int samplePrecision,
+            ref ulong bits, ref int available)
+        {
+            reader.SetBufferedBits(bits, available);
+            var difference = DecodeLosslessDifference(reader, samplePrecision);
+            bits = reader.BufferedBits;
+            available = reader.BufferedBitCount;
+            return difference;
+        }
+
         internal int[]? GetLosslessDifferences(int samplePrecision)
         {
             if (samplePrecision < 8)

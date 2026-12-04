@@ -38,3 +38,9 @@ have different Part 10 metadata and fragment tables from the Rust artifacts.
 The 2026-12-03 rebuild matched the frozen SHA-256 and layout for all 20
 selected frames. The five separately generated reference streams remain fixed
 inputs from the upstream snapshot.
+
+[`hashes.json`](hashes.json) freezes all 24 supplied DICOM inputs for the
+independent-round runner in `benchmarks/Invoke-CodecComparison.ps1`. It checks
+the built fixture count and every SHA-256 before starting workers, so a stale
+build or missing required input cannot silently remove an acceptance row.
+Update this manifest explicitly when the agreed corpus changes.
