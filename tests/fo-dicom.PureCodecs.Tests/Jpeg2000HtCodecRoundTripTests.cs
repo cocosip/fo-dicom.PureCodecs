@@ -1,5 +1,6 @@
 using FellowOakDicom;
 using FellowOakDicom.Imaging;
+using IDicomCodec = FellowOakDicom.Imaging.Codec.IDicomCodec;
 using FellowOakDicom.PureCodecs.Jpeg2000;
 using FellowOakDicom.PureCodecs.Jpeg2000.Internal;
 using FellowOakDicom.PureCodecs.Tests.TestSupport;
@@ -9,6 +10,53 @@ namespace FellowOakDicom.PureCodecs.Tests;
 
 public sealed class Jpeg2000HtCodecRoundTripTests
 {
+    [Theory]
+    [InlineData("1.2.840.10008.1.2.4.201", 0)]
+    [InlineData("1.2.840.10008.1.2.4.201", 165)]
+    [InlineData("1.2.840.10008.1.2.4.202", 0)]
+    [InlineData("1.2.840.10008.1.2.4.202", 165)]
+    [InlineData("1.2.840.10008.1.2.4.203", 0)]
+    [InlineData("1.2.840.10008.1.2.4.203", 165)]
+    public void Htj2k_decode_preserves_pixels_with_legacy_extra_bytes_after_eoc(string uid, int tailByte)
+    {
+        var syntax = DicomTransferSyntax.Parse(uid);
+        IDicomCodec codec = syntax == DicomTransferSyntax.HTJ2KLossless
+            ? new DicomHtJpeg2000LosslessCodec()
+            : syntax == DicomTransferSyntax.HTJ2KLosslessRPCL
+                ? new DicomHtJpeg2000LosslessRpclCodec()
+                : new DicomHtJpeg2000LossyCodec();
+        var dataset = DicomPixelDataFixtures.CreateMonochrome8(rows: 31, columns: 33);
+        var source = DicomPixelData.Create(dataset);
+        var compressed = DicomPixelData.Create(CloneForTransferSyntax(dataset, syntax), true);
+        codec.Encode(source, compressed, codec.GetDefaultParameters());
+        var expected = DicomPixelData.Create(CloneForTransferSyntax(dataset, DicomTransferSyntax.ExplicitVRLittleEndian), true);
+        codec.Decode(compressed, expected, codec.GetDefaultParameters());
+
+        var original = compressed.GetFrame(0).Data;
+        var padded = new byte[original.Length + 65536];
+        original.CopyTo(padded, 0);
+        Array.Fill(padded, (byte)tailByte, original.Length, 65536);
+        if (tailByte != 0)
+        {
+            // A later EOC in stale pool data must not replace the structural EOC.
+            padded[^2] = 0xff;
+            padded[^1] = 0xd9;
+        }
+        var untouched = padded.ToArray();
+        var legacy = DicomPixelData.Create(CloneForTransferSyntax(dataset, syntax), true);
+        legacy.AddFrame(new FellowOakDicom.IO.Buffer.MemoryByteBuffer(padded));
+        var decoded = DicomPixelData.Create(CloneForTransferSyntax(dataset, DicomTransferSyntax.ExplicitVRLittleEndian), true);
+        codec.Decode(legacy, decoded, codec.GetDefaultParameters());
+
+        PixelDataAssertions.FramesMatchExactly(expected, decoded);
+        Assert.Equal(expected.PhotometricInterpretation, decoded.PhotometricInterpretation);
+        Assert.Equal(untouched, padded);
+        if (!syntax.IsLossy)
+        {
+            PixelDataAssertions.FramesMatchExactly(source, decoded);
+        }
+    }
+
     [Fact]
     public void Htj2k_lossy_rgb_input_matches_openjph_normalization_and_ict_operation_order()
     {

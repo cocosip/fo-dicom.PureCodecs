@@ -75,7 +75,8 @@ resolves the Baseline `mono8-flat` encode failure through a normal NuGet
 upgrade to `fo-dicom.Codecs` 6.1.1. The original input is unchanged and now
 passes both encoders and both decoders, with a same-stream maximum sample
 difference of one. All 16 JPEG benchmark cases qualify for timing. Release
-regression passes 965/965 tests, and package/consumer smoke passes on modern
+regression passes 971/971 tests after six legacy HTJ2K tail cases were added,
+and package/consumer smoke passes on modern
 .NET and .NET Framework 4.7.2. JPEG-LS optimization remains paused at the
 user's request.
 
@@ -765,6 +766,13 @@ changing the compression trade-off.
   design decision and corresponding regression checks.
 
 ### Official HTJ2K Failures
+
+The [2026-12-04 padding investigation](htj2k-padding-investigation-2026-12-04.md)
+checks the current public package and an old-reference control. Successful
+frames have valid tails; the recorded remaining failures concern native
+output capacity, color tags and a lossy rounding disagreement. Pure decoding already
+handles historical excess bytes after structural EOC, with six explicit
+regression cases preserving the original buffers.
 
 The Rust reference includes the upstream fix that copies only the bytes
 written by the native encoder. It also includes local C# and C++ fixes for

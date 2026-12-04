@@ -33,8 +33,10 @@ sources and the results below are unchanged from the `0.5.1` baseline.
 
 The [2026-12-04 JPEG reference upgrade](codec-optimization-2026-12-04.md#jpeg-reference-upgrade)
 records the current reference dependency, `fo-dicom.Codecs` `6.1.1`, consumed
-through normal NuGet restore and public C# APIs. Release regression passed
-**965/965** tests (692 managed and 273 reference tests), and package/consumer
+through normal NuGet restore and public C# APIs. The subsequent
+[HTJ2K legacy-tail regression](htj2k-padding-investigation-2026-12-04.md)
+adds six managed cases. Release regression passed
+**971/971** tests (698 managed and 273 reference tests), and package/consumer
 smoke passed on modern .NET and .NET Framework 4.7.2. The original JPEG
 Baseline `mono8-flat` now passes both encoders and both decoders. The release
 figures below remain the 2026-11-05 snapshot.
@@ -70,7 +72,7 @@ The `Requires=NativeReference` tests compare against the `fo-dicom.Codecs`
 native codecs. They require Windows because the reference native libraries
 corrupt the process heap on Linux, so the Linux CI gate excludes them. On
 Windows, run them with `--filter-trait "Requires=NativeReference"` instead of
-`--filter-not-trait`. The current split is 692 pure-codec tests and 273
+`--filter-not-trait`. The current split is 698 pure-codec tests and 273
 reference-comparison tests; run the two halves in separate processes, because
 mixing them in one process lets the reference heap corruption abort the host
 intermittently.
