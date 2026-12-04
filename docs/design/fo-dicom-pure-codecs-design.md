@@ -73,7 +73,7 @@ The user installs one NuGet package and registers one transcoder manager. The in
 
 ## Package Version Management
 
-NuGet dependency versions are managed centrally in `Directory.Packages.props` with `ManagePackageVersionsCentrally` enabled. Project files use versionless `PackageReference` items for centrally managed packages. The current production `fo-dicom` version is `5.2.6`; the interoperability reference uses `fo-dicom.Codecs` `6.0.0` through normal NuGet restore.
+NuGet dependency versions are managed centrally in `Directory.Packages.props` with `ManagePackageVersionsCentrally` enabled. Project files use versionless `PackageReference` items for centrally managed packages. The current production `fo-dicom` version is `5.2.6`; the interoperability reference uses `fo-dicom.Codecs` `6.1.1` through normal NuGet restore.
 
 ## fo-dicom Integration
 

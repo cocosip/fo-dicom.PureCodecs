@@ -10,7 +10,7 @@ prerequisite for optimizing on the current host.
 
 - [ ] JPEG: freeze the current benchmark outputs, optimize reproducible misses,
   run independent paired process rounds, verify byte stability and all tests,
-  record remaining reference failures, and commit the family checkpoint.
+  resolve reference failures, and commit the family checkpoint.
 - [ ] JPEG-LS: repeat the same cycle for lossless and near-lossless.
 - [ ] Classic JPEG 2000: repeat the cycle for reversible and irreversible paths.
 - [ ] HTJ2K: repeat the cycle for lossless, RPCL, and lossy paths.
@@ -115,10 +115,112 @@ Evidence under `artifacts/codec-comparison/`:
   `dec04-summary-selfcheck.ps1`: regression and runner validation evidence.
 - `dec04-jpeg-consumer-smoke.log`: package and consumer checks.
 
-**Stage remains open:** Baseline `mono8-flat` fails at the original reference
+**Initial checkpoint, superseded below:** Baseline `mono8-flat` fails at the original reference
 public encoder in every run; there is no conforming reference output and no
 timing ratio for its encode/decode pair. The remaining 15 dataset cases and
 all their qualified timed operations pass the available checks. This
 performance checkpoint does not waive the failed interoperability row.
 Under the specification's stage-order rule, JPEG-LS and JPEG 2000/HTJ2K have
 not been advanced in this run.
+
+## JPEG reference upgrade
+
+The original `mono8-flat` Baseline failure is resolved by upgrading the
+normally restored reference package from `fo-dicom.Codecs` 6.0.0 to 6.1.1.
+No production codec source or original comparison fixture was changed.
+Before upgrading, an isolated public-API reproduction failed at both
+`IDicomCodec.Encode` and `DicomTranscoder`, for every available sampling
+setting. After upgrading, the original 512x512 MONOCHROME2 input passes both
+encoders and both decoders on each encoder's complete output. The maximum
+same-stream decoder difference is one sample value, within the existing
+two-value bound. The original pixels retain SHA-256
+`1F5F1B1C1A57606A55D7E4212EE2655C8205B45E264BD55057F7388C258DEEF8`.
+A permanent regression test links this exact benchmark file, verifies its
+pixel hash, and checks four-way decoding, source error and required tags.
+
+The reference upgrade exposed six test failures. Their causes and fixes are:
+
+- Native Baseline/Extended RGB encoding forces 4:2:2, including when 4:4:4
+  is requested. The sharp synthetic RGB source therefore no longer meets
+  the old native-default source error of 48 (measured error 150). Pure
+  encoding still must meet its source bounds of 48/64 and be no worse than
+  the reference. Native-to-Pure decoding now compares both decoders on the
+  identical native stream with a tighter bound of two. Benchmark Extended
+  RGB8 encoding uses 4:2:2 on both sides, at the unchanged quality of 90;
+  the initial unmatched run failed its encoded-size check as expected.
+- The old narrow-image helper changed SOF dimensions from 960x540 to 4x8
+  or 5x8 but retained all 76,182 bytes of the original scan. The native
+  decoder rejects these inconsistent streams. Interoperability tests now
+  crop decoded pixels and encode genuine narrow frames through the public
+  reference API. The standard same-stream bound is two (observed zero for
+  four columns and one for five). The original rewritten streams remain
+  covered by exact frozen Pure decoded-pixel hashes.
+- The frozen 512-byte smoothing stream contains no EOI marker. The native
+  decoder rejects it. The smoothing interoperability test now uses a fresh
+  complete native encoding and retains its two-value decoder comparison;
+  Pure smoothing must still change output. The original missing-EOI bytes
+  remain covered by their exact frozen Pure decoded-pixel hash.
+
+Release regression passed **965/965**, with no skipped tests: 692 managed
+and 273 reference tests. Both package consumer checks passed, including
+.NET Framework 4.7.2. The shipped package still contains exactly five
+managed `netstandard2.0` assemblies and no native assets. Read-only review
+found no actionable issue in the dependency, benchmark or test changes.
+
+A full 43-case benchmark correctness sweep qualified 39 cases, including
+all 16 JPEG cases. Four HTJ2K rows still fail: RGB lossless/lossy output
+photometric tags differ, and two lossy monochrome streams differ by one
+sample against the current zero-value same-stream bound. An isolated
+normal-NuGet 6.0.0 control reproduced the same four failures. These are
+existing later-stage failures, not regressions introduced by the upgrade;
+the full sweep is not reported as passing. JPEG-LS optimization remains
+paused as requested.
+
+### Timing after the upgrade
+
+Six independent process rounds, 63 operations per batch, two opposite-order
+batches per implementation, CPU 20 and disabled tiering qualified all 16
+JPEG datasets and 34 timed operations. The aggregate ratios were:
+
+| Syntax | Operations | Highest encode ratio | Highest decode ratio |
+| --- | ---: | ---: | ---: |
+| Baseline Process 1 | 11 | 1.0055 | 1.0670 |
+| Extended Process 2/4 | 9 | 1.0904 | 1.0734 |
+| Lossless Process 14 | 6 | 0.7337 | 0.9520 |
+| Lossless Process 14 SV1 | 8 | 0.9201 | 0.9463 |
+
+Six operations had paired batches straddling 1.20x, so these aggregate
+figures alone do not establish acceptance. Three new reverse-start rounds
+with 511 operations per batch retested all four affected dataset/syntax
+pairs. Original Baseline `mono8-flat` passed: encode 0.9829, Pure-stream
+decode 1.0856, and reference-stream decode 1.1628. Extended RGB Pure-stream
+decode returned 1.2076 in the larger-count series, and several other
+operations retained boundary/straddle flags. All original slow batches are
+retained and nine-round combined ratios are recorded separately.
+**JPEG performance acceptance therefore remains open; no limit was relaxed.**
+The original grayscale interoperability failure is resolved independently
+of this remaining timing work. JPEG-LS remains paused.
+
+All 24 comparable Pure output DICOMs matched the previous checkpoint byte
+for byte. This comparison excludes newly produced reference streams and
+Extended RGB, whose benchmark encoding profile explicitly changed from
+4:4:4 to matched 4:2:2. Both implementations' Baseline/Extended RGB output
+headers were checked and contain 8-bit, 257x255, `21/11/11` sampling factors.
+
+Evidence under `artifacts/codec-comparison/`:
+
+- `jpeg-reference-repro/`: original public-API failure reproduction.
+- `dec04-upgrade-mono8/`: successful original grayscale four-way comparison.
+- `dec04-upgrade-reference-initial.log`: all six exposed test failures.
+- `jpeg-fixture-diagnostics/evidence.log`: legacy stream structure and frozen
+  decoded-pixel hashes.
+- `dec04-upgrade-reference-final.log`, `dec04-upgrade-managed-final.log`, and
+  `dec04-upgrade-consumer-smoke.log`: passing regression and package checks.
+- `dec04-upgrade-full-validation/` and `dec04-upgrade-control-htj2k-*`:
+  complete correctness sweep and the old-reference HTJ2K controls.
+- `dec04-upgrade-jpeg-paired/`: fresh independent CPU-20 JPEG timing rounds.
+- `dec04-upgrade-jpeg-retest/`: all three higher-count retests and the
+  combined nine-round summaries, including unresolved timing flags.
+- `dec04-upgrade-pure-byte-stability.json` and
+  `dec04-upgrade-matched-profiles.json`: unchanged Pure bytes and measured
+  effective RGB sampling profiles.

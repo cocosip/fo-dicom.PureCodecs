@@ -15,6 +15,33 @@ namespace FellowOakDicom.PureCodecs.Tests;
 [Trait("Requires", "NativeReference")]
 public sealed class JpegNativeFrameAlignmentTests
 {
+    [Fact]
+    public void Process1_original_mono8_flat_interoperates_in_both_directions()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "TestSupport", "Fixtures", "Regression",
+            "JpegBaseline", "mono8-flat.dcm");
+        var source = DicomPixelData.Create(DicomFile.Open(path, FileReadOption.ReadAll).Dataset);
+        Assert.Equal("1F5F1B1C1A57606A55D7E4212EE2655C8205B45E264BD55057F7388C258DEEF8",
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(source.GetFrame(0).Data)));
+        var syntax = DicomTransferSyntax.JPEGProcess1;
+        var codecs = CreateCodecs(syntax);
+        var pureCompressed = CreateTargetPixelData(source, syntax);
+        var nativeCompressed = CreateTargetPixelData(source, syntax);
+        codecs.Pure.Encode(source, pureCompressed, codecs.Pure.GetDefaultParameters());
+        codecs.Native.Encode(source, nativeCompressed, codecs.Native.GetDefaultParameters());
+        foreach (var compressed in new[] { pureCompressed, nativeCompressed })
+        {
+            var pureDecoded = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
+            var nativeDecoded = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
+            codecs.Pure.Decode(compressed, pureDecoded, codecs.Pure.GetDefaultParameters());
+            codecs.Native.Decode(compressed, nativeDecoded, codecs.Native.GetDefaultParameters());
+            PixelDataAssertions.FramesMatchWithinTolerance(pureDecoded, nativeDecoded, tolerance: 2);
+            PixelDataAssertions.FramesMatchWithinTolerance(source, pureDecoded, tolerance: 64);
+            PixelDataAssertions.FramesMatchWithinTolerance(source, nativeDecoded, tolerance: 64);
+            PixelDataAssertions.AssertRequiredCompressionTags(compressed.Dataset, syntax);
+        }
+    }
+
     [Theory]
     [InlineData("1.2.840.10008.1.2.4.50")]
     [InlineData("1.2.840.10008.1.2.4.51")]
@@ -123,7 +150,17 @@ public sealed class JpegNativeFrameAlignmentTests
 
         codecs.Pure.Decode(nativeCompressed, pureDecoded, codecs.Pure.GetDefaultParameters());
         codecs.Native.Decode(pureCompressed, nativeDecoded, nativeParameters);
-        PixelDataAssertions.FramesMatchWithinTolerance(source, pureDecoded, tolerance);
+        if (source.SamplesPerPixel == 3 && pureCompressed.Dataset.InternalTransferSyntax.IsLossy)
+        {
+            // Compare decoders on identical bytes; native RGB encoding uses chroma subsampling.
+            var nativeRoundTrip = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
+            codecs.Native.Decode(nativeCompressed, nativeRoundTrip, nativeParameters);
+            PixelDataAssertions.FramesMatchWithinTolerance(nativeRoundTrip, pureDecoded, tolerance: 2);
+        }
+        else
+        {
+            PixelDataAssertions.FramesMatchWithinTolerance(source, pureDecoded, tolerance);
+        }
         PixelDataAssertions.FramesMatchWithinTolerance(source, nativeDecoded, tolerance);
     }
 

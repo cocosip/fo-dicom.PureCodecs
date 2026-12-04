@@ -127,13 +127,15 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
         if (syntax == DicomTransferSyntax.JPEGProcess1 || syntax == DicomTransferSyntax.JPEGProcess2_4
             || syntax == DicomTransferSyntax.JPEGProcess14 || syntax == DicomTransferSyntax.JPEGProcess14SV1)
         {
-            var subsample = syntax == DicomTransferSyntax.JPEGProcess1
+            var subsample = (syntax == DicomTransferSyntax.JPEGProcess1 || syntax == DicomTransferSyntax.JPEGProcess2_4)
                 && input.GetSingleValue<ushort>(DicomTag.SamplesPerPixel) == 3
                 && input.GetSingleValue<ushort>(DicomTag.BitsStored) == 8;
             return pure
                 ? new DicomJpegParams { ConvertColorspaceToRGB = true, Quality = 90, SampleFactor = subsample ? DicomJpegSampleFactor.SF422 : DicomJpegSampleFactor.SF444 }
                 : new Native.DicomJpegParams { ConvertColorSpaceToRGB = true, Quality = 90,
-                    SampleFactor = subsample ? Native.DicomJpegSampleFactor.SF422 : Native.DicomJpegSampleFactor.SF444 };
+                    SampleFactor = input.GetSingleValue<ushort>(DicomTag.SamplesPerPixel) == 1
+                        ? Native.DicomJpegSampleFactor.TJSAMP_GRAY
+                        : subsample ? Native.DicomJpegSampleFactor.TJSAMP_422 : Native.DicomJpegSampleFactor.TJSAMP_444 };
         }
 
         if (encode && syntax == DicomTransferSyntax.JPEGLSNearLossless)

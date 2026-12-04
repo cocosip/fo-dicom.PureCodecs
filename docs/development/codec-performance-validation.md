@@ -70,21 +70,26 @@ against the [encoded output rules](#encoded-output-checks).
 
 **Current checkpoint:** The [RLE Lossless comparison](#rle-lossless-comparison)
 met the timing, correctness, and regression gates on Windows x64. The
-[JPEG x64 frame gate](#jpeg-x64-frame-gate) passed all 36 curated rows.
-The highest aggregated ratio was 1.1604. Release regression passed 964/964
-and complete-dataset interoperability passed 114/114. JPEG remains the
-current stage. The pinned 6.0.0 public API fails to encode Baseline
-`mono8-flat`; this failed interoperability row remains open before JPEG-LS
-stage acceptance. ARM64 hardware verification is a separate coverage note.
+[2026-12-04 JPEG reference upgrade](codec-optimization-2026-12-04.md#jpeg-reference-upgrade)
+resolves the Baseline `mono8-flat` encode failure through a normal NuGet
+upgrade to `fo-dicom.Codecs` 6.1.1. The original input is unchanged and now
+passes both encoders and both decoders, with a same-stream maximum sample
+difference of one. All 16 JPEG benchmark cases qualify for timing. Release
+regression passes 965/965 tests, and package/consumer smoke passes on modern
+.NET and .NET Framework 4.7.2. JPEG-LS optimization remains paused at the
+user's request.
 
-The [2026-12-04 optimization report](codec-optimization-2026-12-04.md)
-records a later public API comparison on logical CPU 20, six independent
-alternating rounds, and a separate high-count retest. All 27 qualified JPEG
-operations remain below 1.20x. The reference Baseline `mono8-flat` encode
-failure remains open. SIMD execution automatically follows runtime capability
-and vector width, with a scalar fallback. An unavailable ARM64 host is a
-coverage note, not a prerequisite for work or acceptance on the current host;
-the outstanding stage blocker is the public reference encode failure.
+The report records fresh independent CPU-20 JPEG comparisons against the
+upgraded reference. Earlier timing tables remain historical evidence and
+must not substitute for requalification after changing the reference or
+sampling profile. Baseline and Extended RGB8 benchmark encoding use matched
+4:2:2 sampling at quality 90. The six-round aggregates are below 1.20x,
+but higher-count retests retain boundary flags and an Extended RGB decode
+ratio of 1.2076; JPEG performance acceptance remains open with unchanged
+limits. SIMD execution automatically follows runtime
+capability and vector width, with a scalar fallback. An unavailable ARM64
+host is a coverage note, not a prerequisite for work or acceptance on the
+current host.
 
 To reproduce independent process rounds with the frozen corpus, build the
 standalone benchmark in Release, then run:
