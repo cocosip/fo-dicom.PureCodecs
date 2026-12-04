@@ -30,6 +30,11 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
         public void Encode(DicomPixelData oldPixelData, DicomPixelData newPixelData, DicomCodecParams parameters)
         {
+            if (TransferSyntax == DicomTransferSyntax.JPEGLSNearLossless
+                && oldPixelData.PhotometricInterpretation == PhotometricInterpretation.PaletteColor)
+            {
+                throw new DicomCodecException("JPEG-LS Near-Lossless cannot quantize PALETTE COLOR lookup indices. Use lossless encoding or convert to RGB.");
+            }
             var jpegLsParameters = parameters as DicomJpegLsParams ?? new DicomJpegLsParams();
             var nearLossless = TransferSyntax == DicomTransferSyntax.JPEGLSNearLossless ? jpegLsParameters.AllowedError : 0;
             UpdateCompressedPixelDataMetadata(oldPixelData, newPixelData);

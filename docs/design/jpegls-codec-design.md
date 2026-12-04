@@ -84,6 +84,11 @@ Required settings:
 
 Defaults should preserve `fo-dicom.Codecs` behavior unless a compatibility test proves a different default is required.
 
+The Near-Lossless transfer syntax rejects PALETTE COLOR encoding, including
+AllowedError=0. Quantizing lookup indices does not bound the resulting color
+error. Both public implementations reject this profile; use the lossless
+syntax or convert the source to RGB before selecting Near-Lossless.
+
 Matched default encodes use the reference's header layout: omit redundant
 default LSE presets through 12-bit precision and explicitly emit presets
 above 12 bits. Public API regression cases require identical original frame

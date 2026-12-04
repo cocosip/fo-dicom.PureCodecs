@@ -44,3 +44,18 @@ independent-round runner in `benchmarks/Invoke-CodecComparison.ps1`. It checks
 the built fixture count and every SHA-256 before starting workers, so a stale
 build or missing required input cannot silently remove an acceptance row.
 Update this manifest explicitly when the agreed corpus changes.
+
+## JPEG-LS coverage
+
+`--full --format jpegls_lossless` selects all eleven original native datasets
+and `ref-jls80`. `--full --format jpegls_near_lossless` selects the ten original
+native datasets other than `palette8`, plus `ref-jls81`. Both public codecs
+reject Near-Lossless PALETTE COLOR, including AllowedError=0; the unit suite
+checks that negative contract. All other original profiles remain in the
+matrix, including failed reference calls. Multiple frames stay in their
+original dataset; the benchmark reports time per dataset/API call.
+
+The [expanded validation report](../../../docs/development/jpegls-research-2026-12-04.md)
+records exact encoded bytes, both decoders on each original stream, and the
+unresolved reference YBR failures. The earlier seven-case JPEG-LS selection
+was narrower than these supplied files and is not full-matrix acceptance.

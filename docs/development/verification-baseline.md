@@ -48,6 +48,13 @@ bytes on each original stream match. Package consumer smoke passed on modern
 .NET and .NET Framework 4.7.2. The report records the unmet original 1.20x
 performance target and the explicitly scoped temporary limits separately.
 
+The subsequent [JPEG-LS research and expanded benchmark validation](jpegls-research-2026-12-04.md)
+passes **995/995** Release tests (707 managed and 288 reference, zero failures
+or skips). The JPEG-LS runner now covers 23 dataset cases using the unchanged
+24 supplied fixtures. Twenty-one pass exact encoded and same-stream decoded
+byte checks; both original YBR reference outputs fail reference decoding.
+The broader interoperability and original 1.20x timing gates remain open.
+
 | Check | Result |
 | --- | --- |
 | Release test suite | `934` passed, `0` failed, `0` skipped |

@@ -22,41 +22,56 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             _regularContexts = new JpegLsRegularContextState[365];
             for (var i = 0; i < _regularContexts.Length; i++)
             {
-                _regularContexts[i] = new JpegLsRegularContextState(initialA);
+                _regularContexts[i] = new JpegLsRegularContextState(initialA, i == 0);
             }
         }
 
         public JpegLsTraits Traits { get; }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool IsRunContext(JpegLsRegularContextState context) => ReferenceEquals(context, _regularContexts[0]);
+        public bool IsRunContext(in JpegLsRegularContextState context) => context.IsRunContext;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public JpegLsRegularContextState GetRegularContext(int index)
+        public ref JpegLsRegularContextState GetRegularContext(int index)
         {
             if (index < 0 || index >= _regularContexts.Length)
             {
                 throw new ArgumentOutOfRangeException(nameof(index), "JPEG-LS regular context index is out of range.");
             }
 
-            return _regularContexts[index];
+            return ref _regularContexts[index];
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public JpegLsRegularContextState GetContext(int q1, int q2, int q3, out int sign)
+        public ref JpegLsRegularContextState GetContext(int q1, int q2, int q3, out int sign)
         {
             var contextId = ComputeContextId(q1, q2, q3);
             sign = BitwiseSign(contextId);
             contextId = ApplySign(contextId, sign);
-            return _regularContexts[contextId];
+            return ref _regularContexts[contextId];
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public JpegLsRegularContextState GetContext(int left, int above, int aboveLeft, int aboveRight, out int sign, out int predicted)
+        public ref JpegLsRegularContextState GetContext(int left, int above, int aboveLeft, int aboveRight, out int sign, out int predicted)
         {
             _quantizer.ComputeContext(left, above, aboveLeft, aboveRight, out var q1, out var q2, out var q3);
             predicted = JpegLsPredictor.Predict(left, above, aboveLeft);
-            return GetContext(q1, q2, q3, out sign);
+            return ref GetContext(q1, q2, q3, out sign);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int QuantizeGradient(int gradient) => _quantizer.Lookup(gradient);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ref JpegLsRegularContextState GetContext(int left, int above, int aboveLeft, int aboveRight,
+            ref int horizontalGradient, out int sign, out int predicted)
+        {
+            var nextGradient = _quantizer.Lookup(aboveRight - above);
+            var lastGradient = _quantizer.Lookup(aboveLeft - left);
+            predicted = JpegLsPredictor.Predict(left, above, aboveLeft);
+            ref var context = ref GetContext(nextGradient, horizontalGradient, lastGradient, out sign);
+            horizontalGradient = nextGradient;
+            return ref context;
         }
 
         internal static int ComputeContextId(int q1, int q2, int q3)

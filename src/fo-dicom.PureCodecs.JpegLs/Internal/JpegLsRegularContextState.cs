@@ -3,13 +3,18 @@ using System;
 
 namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 {
-    internal sealed class JpegLsRegularContextState
+    internal struct JpegLsRegularContextState
     {
-        internal JpegLsRegularContextState(int initialA)
+        internal JpegLsRegularContextState(int initialA, bool isRunContext = false)
         {
             A = initialA;
+            B = 0;
+            C = 0;
             N = 1;
+            IsRunContext = isRunContext;
         }
+
+        public bool IsRunContext { get; }
 
         public int A { get; private set; }
 
@@ -22,12 +27,17 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int GetGolombParameter()
         {
-            var parameter = 0;
-            while ((N << parameter) < A && parameter < 16)
-            {
-                parameter++;
-            }
-            return parameter;
+            return ComputeGolombParameter(A, N);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static int ComputeGolombParameter(int a, int n)
+        {
+            if (a <= n) { return 0; }
+            // Positive integer values are exact doubles. The exponent difference, including
+            // the mantissa borrow, gives floor(log2(a / n)) without an integer division.
+            var parameter = (int)((BitConverter.DoubleToInt64Bits(a) - BitConverter.DoubleToInt64Bits(n)) >> 52);
+            return parameter >= 16 ? 16 : parameter + ((n << parameter) < a ? 1 : 0);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -50,44 +60,34 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Update(int errorValue, int nearLossless, int resetThreshold)
         {
-            A += Math.Abs(errorValue);
-            B += errorValue * (2 * nearLossless + 1);
-
-            if (N == resetThreshold)
+            var errorSign = errorValue >> 31;
+            var magnitude = (errorValue ^ errorSign) - errorSign;
+            if (magnitude < 0) { throw new OverflowException(); }
+            var a = A + magnitude;
+            var b = B + errorValue * (2 * nearLossless + 1);
+            var c = C;
+            var n = N;
+            if (n == resetThreshold)
             {
-                A >>= 1;
-                B >>= 1;
-                N >>= 1;
+                a >>= 1;
+                b >>= 1;
+                n >>= 1;
             }
-
-            N++;
-
-            if (B + N <= 0)
+            n++;
+            if (b + n <= 0)
             {
-                B += N;
-                if (B <= -N)
-                {
-                    B = -N + 1;
-                }
-
-                if (C > -128)
-                {
-                    C--;
-                }
+                b = Math.Max(b + n, 1 - n);
+                c -= c > -128 ? 1 : 0;
             }
-            else if (B > 0)
+            else if (b > 0)
             {
-                B -= N;
-                if (B > 0)
-                {
-                    B = 0;
-                }
-
-                if (C < 127)
-                {
-                    C++;
-                }
+                b = Math.Min(b - n, 0);
+                c += c < 127 ? 1 : 0;
             }
+            A = a;
+            B = b;
+            C = c;
+            N = n;
         }
     }
 }

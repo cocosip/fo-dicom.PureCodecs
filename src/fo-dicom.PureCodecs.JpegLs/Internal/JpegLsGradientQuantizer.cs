@@ -7,6 +7,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         private readonly sbyte[] _gradients;
         private readonly int _offset;
         private readonly bool _saturatedTails;
+        private readonly bool _fullRange;
 
         public static JpegLsGradientQuantizer Create(JpegLsTraits traits)
         {
@@ -28,8 +29,9 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         {
             _traits = traits;
             // Saturated tails need no table; cap unusual custom thresholds as well.
-            _offset = System.Math.Min(traits.Threshold3, 4095);
-            _saturatedTails = _offset == traits.Threshold3;
+            _fullRange = traits.MaximumSampleValue <= 4095;
+            _offset = _fullRange ? traits.MaximumSampleValue : System.Math.Min(traits.Threshold3, 4095);
+            _saturatedTails = _offset >= traits.Threshold3;
             _gradients = new sbyte[2 * _offset + 1];
             for (var index = 0; index < _gradients.Length; index++)
             {
@@ -46,9 +48,10 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        private int Lookup(int gradient)
+        internal int Lookup(int gradient)
         {
             var index = gradient + _offset;
+            if (_fullRange) { return _gradients[index]; }
             return (uint)index < (uint)_gradients.Length ? _gradients[index]
                 : _saturatedTails ? (gradient < 0 ? -4 : 4) : Quantize(gradient);
         }

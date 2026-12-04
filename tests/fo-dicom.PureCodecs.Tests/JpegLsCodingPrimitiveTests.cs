@@ -6,6 +6,94 @@ namespace FellowOakDicom.PureCodecs.Tests;
 public sealed class JpegLsCodingPrimitiveTests
 {
     [Fact]
+    public void Regular_context_model_keeps_statistics_in_one_compact_allocation()
+    {
+        var traits = JpegLsTraits.CreateDefault(65535, 0, 64);
+        _ = new JpegLsContextModel(traits);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var model = new JpegLsContextModel(traits);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        GC.KeepAlive(model);
+        Assert.InRange(allocated, 0, 9_000);
+    }
+
+    [Fact]
+    public void Golomb_parameter_matches_shift_search_at_statistic_boundaries()
+    {
+        for (var n = 1; n <= 65535; n += 17)
+        {
+            for (var k = 0; k <= 16; k++)
+            {
+                var boundary = (long)n << k;
+                for (var delta = -1; delta <= 1; delta++)
+                {
+                    var a = boundary + delta;
+                    if (a < 1 || a > int.MaxValue) { continue; }
+                    var expected = 0;
+                    while (expected < 16 && ((long)n << expected) < a) { expected++; }
+                    Assert.Equal(expected, JpegLsRegularContextState.ComputeGolombParameter((int)a, n));
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void Golomb_writes_match_independent_bit_packing_across_word_and_stuffing_boundaries()
+    {
+        var random = new Random(8741);
+        var writer = new JpegLsGolombCodeWriter();
+        var expected = new List<byte>();
+        var pending = 0;
+        var used = 0;
+        for (var index = 0; index < 4000; index++)
+        {
+            var count = index % 32;
+            var value = index % 7 == 0 ? int.MaxValue : random.Next();
+            writer.WriteBits(value, count);
+            for (var bit = count - 1; bit >= 0; bit--)
+            {
+                pending |= ((value >> bit) & 1) << (7 - used);
+                if (++used == 8)
+                {
+                    expected.Add((byte)pending);
+                    used = pending == 255 ? 1 : 0;
+                    pending = 0;
+                }
+            }
+        }
+        if (used != 0) { expected.Add((byte)pending); }
+        Assert.Equal(expected.ToArray(), writer.ToArray());
+    }
+
+    [Fact]
+    public void Limited_Golomb_codes_preserve_escape_values_across_refills()
+    {
+        var writer = new JpegLsGolombCodeWriter();
+        var codes = new List<(int Value, int Parameter, int Limit, int Bits)>();
+        var random = new Random(944);
+        for (var bits = 2; bits <= 16; bits++)
+        {
+            var limit = 2 * (bits + Math.Max(8, bits));
+            for (var parameter = 0; parameter <= bits; parameter++)
+            {
+                var maximum = (1 << bits) - 1;
+                var boundary = ((limit - bits - 1) << parameter);
+                foreach (var value in new[] { 0, 1, maximum, random.Next(maximum + 1),
+                    Math.Min(maximum, boundary - 1), Math.Min(maximum, boundary) })
+                {
+                    writer.EncodeMappedValue(parameter, value, limit, bits);
+                    codes.Add((value, parameter, limit, bits));
+                }
+            }
+        }
+        var reader = new JpegLsGolombCodeReader(writer.ToArray());
+        foreach (var code in codes)
+        {
+            Assert.Equal(code.Value, reader.DecodeMappedValue(code.Parameter, code.Limit, code.Bits));
+        }
+    }
+
+    [Fact]
     public void Near_lossless_quantization_matches_integer_division_for_every_16_bit_error_and_near()
     {
         for (var near = 1; near <= 255; near++)
@@ -65,7 +153,7 @@ public sealed class JpegLsCodingPrimitiveTests
     {
         var context = new JpegLsContextModel(maximumSampleValue: 255, nearLossless: 0, resetThreshold: 64);
 
-        var state = context.GetRegularContext(0);
+        ref var state = ref context.GetRegularContext(0);
 
         Assert.Equal(4, state.A);
         Assert.Equal(1, state.N);
@@ -77,7 +165,7 @@ public sealed class JpegLsCodingPrimitiveTests
     public void Context_model_updates_regular_context_state_after_prediction_error()
     {
         var context = new JpegLsContextModel(maximumSampleValue: 255, nearLossless: 0, resetThreshold: 64);
-        var state = context.GetRegularContext(0);
+        ref var state = ref context.GetRegularContext(0);
 
         state.Update(errorValue: -3, nearLossless: 0);
 
@@ -110,14 +198,32 @@ public sealed class JpegLsCodingPrimitiveTests
     }
 
     [Fact]
+    public void Predictor_matches_edge_definition_over_16_bit_neighborhoods()
+    {
+        var random = new Random(824);
+        for (var index = 0; index < 100000; index++)
+        {
+            var left = random.Next(65536);
+            var above = random.Next(65536);
+            var corner = random.Next(65536);
+            var expected = corner >= Math.Max(left, above) ? Math.Min(left, above)
+                : corner <= Math.Min(left, above) ? Math.Max(left, above) : left + above - corner;
+            Assert.Equal(expected, JpegLsPredictor.Predict(left, above, corner));
+        }
+    }
+
+    [Fact]
     public void Context_model_resolves_gradient_context_with_sign_symmetry()
     {
         var context = new JpegLsContextModel(maximumSampleValue: 255, nearLossless: 0, resetThreshold: 64);
 
-        var positive = context.GetContext(1, 0, -1, out var positiveSign);
-        var negative = context.GetContext(-1, 0, 1, out var negativeSign);
+        ref var positive = ref context.GetContext(1, 0, -1, out var positiveSign);
+        ref var negative = ref context.GetContext(-1, 0, 1, out var negativeSign);
 
-        Assert.Same(positive, negative);
+        positive.Update(-3, 0);
+        Assert.Equal(positive.A, negative.A);
+        Assert.Equal(positive.N, negative.N);
+        Assert.Equal(positive.C, negative.C);
         Assert.Equal(0, positiveSign);
         Assert.Equal(-1, negativeSign);
     }

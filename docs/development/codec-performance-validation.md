@@ -77,8 +77,7 @@ passes both encoders and both decoders, with a same-stream maximum sample
 difference of one. All 16 JPEG benchmark cases qualify for timing. Release
 regression passes 971/971 tests after six legacy HTJ2K tail cases were added,
 and package/consumer smoke passes on modern
-.NET and .NET Framework 4.7.2. JPEG-LS optimization remains paused at the
-user's request.
+.NET and .NET Framework 4.7.2.
 
 The report records fresh independent CPU-20 JPEG comparisons against the
 upgraded reference. Earlier timing tables remain historical evidence and
@@ -97,6 +96,15 @@ The user explicitly requested JPEG-LS work next. The
 optimization experiments, original byte comparisons and paired CPU-20
 measurements. This change of work order does not accept the earlier JPEG
 timing misses.
+
+The subsequent [JPEG-LS research and coverage correction](jpegls-research-2026-12-04.md)
+expands the runner from seven to 23 dataset cases using the same frozen
+24-fixture corpus. All supplied files and the selection manifest match the
+Rust benchmark snapshot. The latest Release suite passes 995/995 tests.
+Twenty-one dataset cases qualify; both original `ybr422` reference outputs
+fail the reference decoder and remain failed interoperability rows. The
+expanded performance target remains 1.20x; earlier narrow-case exceptions
+do not establish expanded-stage acceptance.
 
 To reproduce independent process rounds with the frozen corpus, build the
 standalone benchmark in Release, then run:

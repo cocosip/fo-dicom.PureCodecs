@@ -15,6 +15,23 @@ namespace FellowOakDicom.PureCodecs.Tests;
 public sealed class JpegLsCodecRoundTripTests
 {
     [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void Near_lossless_palette_encoding_is_rejected_by_both_public_codecs(int near)
+    {
+        var source = DicomPixelData.Create(DicomPixelDataFixtures.CreatePaletteColor8());
+        IDicomCodec pure = new DicomJpegLsNearLosslessCodec();
+        IDicomCodec reference = new FellowOakDicom.Imaging.NativeCodec.DicomJpegLsNearLosslessCodec();
+        var pureTarget = CreateTargetPixelData(source, DicomTransferSyntax.JPEGLSNearLossless);
+        var referenceTarget = CreateTargetPixelData(source, DicomTransferSyntax.JPEGLSNearLossless);
+        Assert.Throws<DicomCodecException>(() => reference.Encode(source, referenceTarget,
+            new FellowOakDicom.Imaging.NativeCodec.DicomJpegLsCodec.DicomJpegLsParams { AllowedError = near }));
+        Assert.Throws<DicomCodecException>(() => pure.Encode(source, pureTarget,
+            new DicomJpegLsParams { AllowedError = near }));
+        Assert.Equal(0, pureTarget.NumberOfFrames);
+    }
+
+    [Theory]
     [InlineData(8, 0, 1)]
     [InlineData(10, 0, 1)]
     [InlineData(12, 0, 1)]

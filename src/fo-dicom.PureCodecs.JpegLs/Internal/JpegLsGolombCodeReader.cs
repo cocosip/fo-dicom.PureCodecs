@@ -8,10 +8,9 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
     {
         private readonly byte[] _bytes;
         private int _position;
-        private uint _currentByte;
+        private ulong _currentByte;
         private int _bitsRemaining;
         private bool _previousByteWasFF;
-        private static readonly byte[] LeadingZeros = CreateLeadingZeros();
 
         public JpegLsGolombCodeReader(byte[] bytes)
         {
@@ -31,10 +30,28 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int DecodeMappedValue(int parameter, int limit, int quantizedBitsPerPixel)
         {
-            var remaining = _currentByte << (32 - _bitsRemaining);
+            var head = (uint)((_currentByte << (64 - _bitsRemaining)) >> 32);
+            if (_bitsRemaining != 0 && head != 0)
+            {
+                var zeros = CountLeadingZeros(head);
+                var length = zeros + 1 + parameter;
+                if (length <= _bitsRemaining && zeros < limit - quantizedBitsPerPixel - 1)
+                {
+                    _bitsRemaining -= length;
+                    return (zeros << parameter) | (int)((_currentByte >> _bitsRemaining) & ((1u << parameter) - 1));
+                }
+            }
+            return DecodeMappedValueSlow(parameter, limit, quantizedBitsPerPixel);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private int DecodeMappedValueSlow(int parameter, int limit, int quantizedBitsPerPixel)
+        {
+            if (_bitsRemaining == 0) { FillByte(); }
+            var remaining = _currentByte << (64 - _bitsRemaining);
             if (_bitsRemaining != 0 && remaining != 0)
             {
-                var zeros = CountLeadingZeros(remaining);
+                var zeros = CountLeadingZeros64(remaining);
                 var count = zeros + 1 + parameter;
                 if (zeros < limit - quantizedBitsPerPixel - 1 && count <= _bitsRemaining)
                 {
@@ -86,10 +103,10 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 {
                     FillByte();
                 }
-                var remaining = _currentByte << (32 - _bitsRemaining);
+                var remaining = _currentByte << (64 - _bitsRemaining);
                 if (remaining != 0)
                 {
-                    var count = CountLeadingZeros(remaining);
+                    var count = CountLeadingZeros64(remaining);
                     _bitsRemaining -= count + 1;
                     return zeros + count;
                 }
@@ -98,25 +115,16 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             }
         }
 
-        private static byte[] CreateLeadingZeros()
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int CountLeadingZeros64(ulong value)
         {
-            var table = new byte[256];
-            table[0] = 8;
-            for (var value = 1; value < table.Length; value++)
-            {
-                table[value] = (byte)(table[value >> 1] - 1);
-            }
-            return table;
+            return value >= (1UL << 32) ? CountLeadingZeros((uint)(value >> 32)) : 32 + CountLeadingZeros((uint)value);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int CountLeadingZeros(uint value)
         {
-            if (value >= 0x10000)
-            {
-                return value >= 0x1000000 ? LeadingZeros[value >> 24] : 8 + LeadingZeros[value >> 16];
-            }
-            return value >= 0x100 ? 16 + LeadingZeros[value >> 8] : 24 + LeadingZeros[value];
+            return value == 0 ? 32 : 1054 - (int)(BitConverter.DoubleToInt64Bits(value) >> 52);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -174,6 +182,20 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void FillByte()
         {
+            if (!_previousByteWasFF && _position <= _bytes.Length - 8
+                && _bytes[_position] != 0xFF && _bytes[_position + 1] != 0xFF
+                && _bytes[_position + 2] != 0xFF && _bytes[_position + 3] != 0xFF
+                && _bytes[_position + 4] != 0xFF && _bytes[_position + 5] != 0xFF
+                && _bytes[_position + 6] != 0xFF && _bytes[_position + 7] != 0xFF)
+            {
+                _currentByte = ((ulong)_bytes[_position] << 56) | ((ulong)_bytes[_position + 1] << 48)
+                    | ((ulong)_bytes[_position + 2] << 40) | ((ulong)_bytes[_position + 3] << 32)
+                    | ((ulong)_bytes[_position + 4] << 24) | ((ulong)_bytes[_position + 5] << 16)
+                    | ((ulong)_bytes[_position + 6] << 8) | _bytes[_position + 7];
+                _position += 8;
+                _bitsRemaining = 64;
+                return;
+            }
             // Read ahead only ordinary bytes, so stuffing and restart markers keep their scalar handling.
             if (!_previousByteWasFF && _position <= _bytes.Length - 4
                 && _bytes[_position] != 0xFF && _bytes[_position + 1] != 0xFF

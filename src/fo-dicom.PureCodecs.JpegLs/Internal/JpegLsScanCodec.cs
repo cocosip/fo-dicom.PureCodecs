@@ -103,7 +103,14 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
             foreach (var state in CreateProcessingOrder(states))
             {
-                EncodeComponent(writer, samples, reconstructed, state);
+                if (UseLosslessMode)
+                {
+                    EncodeComponent<LosslessMode>(writer, samples, reconstructed, state);
+                }
+                else
+                {
+                    EncodeComponent<GeneralMode>(writer, samples, reconstructed, state);
+                }
             }
 
             return writer.ToArray();
@@ -141,7 +148,14 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 {
                     foreach (var state in CreateProcessingOrder(states, line, endLine))
                     {
-                        DecodeComponent(reader, samples, state);
+                        if (UseLosslessMode)
+                        {
+                            DecodeComponent<LosslessMode>(reader, samples, state);
+                        }
+                        else
+                        {
+                            DecodeComponent<GeneralMode>(reader, samples, state);
+                        }
                     }
                 }
 
@@ -157,7 +171,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             return samples;
         }
 
-        private void EncodeComponent(JpegLsGolombCodeWriter writer, int[] original, int[] reconstructed, ProcessingState state)
+        private void EncodeComponent<TMode>(JpegLsGolombCodeWriter writer, int[] original, int[] reconstructed, ProcessingState state) where TMode : struct, ICodingMode
         {
             for (var y = state.StartLine; y < state.EndLine; y++)
             {
@@ -168,12 +182,13 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 var left = state.PreviousLineFirstSample;
                 var above = hasPreviousLine ? left : 0;
                 var aboveLeft = state.PreviousPreviousLineFirstSample;
+                var horizontal = state.Model.QuantizeGradient(above - aboveLeft);
                 var x = 0;
                 while (x < _width)
                 {
                     var aboveRight = hasPreviousLine && x + 1 < _width
                         ? reconstructed[aboveIndex + step] : above;
-                    var context = state.Model.GetContext(left, above, aboveLeft, aboveRight, out var sign, out var predicted);
+                    ref var context = ref state.Model.GetContext(left, above, aboveLeft, aboveRight, ref horizontal, out var sign, out var predicted);
                     if (state.Model.IsRunContext(context))
                     {
                         var count = EncodeRunMode(writer, state, original, reconstructed, x, y, left);
@@ -183,17 +198,18 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                         left = reconstructed[index - step];
                         aboveLeft = hasPreviousLine ? reconstructed[aboveIndex - step] : 0;
                         above = hasPreviousLine && x < _width ? reconstructed[aboveIndex] : 0;
+                        horizontal = state.Model.QuantizeGradient(above - aboveLeft);
                         continue;
                     }
 
                     var parameter = context.GetGolombParameter();
                     var correctedPrediction = _traits.CorrectPrediction(predicted + ApplySign(context.C, sign));
-                    var errorValue = _traits.ComputeErrorValue(ApplySign(original[index] - correctedPrediction, sign));
-                    var mappedError = MapErrorValue(context.GetErrorCorrection(parameter, _nearLossless) ^ errorValue);
+                    var errorValue = ComputeRegularError<TMode>(ApplySign(original[index] - correctedPrediction, sign));
+                    var mappedError = MapErrorValue(context.GetErrorCorrection(parameter, default(TMode).IsLossless ? 0 : _nearLossless) ^ errorValue);
 
                     writer.EncodeMappedValue(parameter, mappedError, _traits.Limit, _traits.QuantizedBitsPerPixel);
-                    context.Update(errorValue, _nearLossless, _traits.ResetThreshold);
-                    left = _traits.ComputeReconstructedSample(correctedPrediction, ApplySign(errorValue, sign));
+                    context.Update(errorValue, default(TMode).IsLossless ? 0 : _nearLossless, _traits.ResetThreshold);
+                    left = ReconstructRegular<TMode>(correctedPrediction, ApplySign(errorValue, sign));
                     reconstructed[index] = left;
                     aboveLeft = above;
                     above = aboveRight;
@@ -206,7 +222,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             }
         }
 
-        private void DecodeComponent(JpegLsGolombCodeReader reader, int[] samples, ProcessingState state)
+        private void DecodeComponent<TMode>(JpegLsGolombCodeReader reader, int[] samples, ProcessingState state) where TMode : struct, ICodingMode
         {
             for (var y = state.StartLine; y < state.EndLine; y++)
             {
@@ -217,12 +233,13 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 var left = state.PreviousLineFirstSample;
                 var above = hasPreviousLine ? left : 0;
                 var aboveLeft = state.PreviousPreviousLineFirstSample;
+                var horizontal = state.Model.QuantizeGradient(above - aboveLeft);
                 var x = 0;
                 while (x < _width)
                 {
                     var aboveRight = hasPreviousLine && x + 1 < _width
                         ? samples[aboveIndex + step] : above;
-                    var context = state.Model.GetContext(left, above, aboveLeft, aboveRight, out var sign, out var predicted);
+                    ref var context = ref state.Model.GetContext(left, above, aboveLeft, aboveRight, ref horizontal, out var sign, out var predicted);
                     if (state.Model.IsRunContext(context))
                     {
                         try
@@ -234,6 +251,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                             left = samples[index - step];
                             aboveLeft = hasPreviousLine ? samples[aboveIndex - step] : 0;
                             above = hasPreviousLine && x < _width ? samples[aboveIndex] : 0;
+                            horizontal = state.Model.QuantizeGradient(above - aboveLeft);
                         }
                         catch (Exception exception)
                         {
@@ -252,12 +270,12 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                     var errorValue = UnmapErrorValue(mappedError);
                     if (parameter == 0)
                     {
-                        errorValue ^= context.GetErrorCorrection(parameter, _nearLossless);
+                        errorValue ^= context.GetErrorCorrection(parameter, default(TMode).IsLossless ? 0 : _nearLossless);
                     }
 
-                    context.Update(errorValue, _nearLossless, _traits.ResetThreshold);
+                    context.Update(errorValue, default(TMode).IsLossless ? 0 : _nearLossless, _traits.ResetThreshold);
 
-                    var sample = _traits.ComputeReconstructedSample(correctedPrediction, ApplySign(errorValue, sign));
+                    var sample = ReconstructRegular<TMode>(correctedPrediction, ApplySign(errorValue, sign));
                     samples[index] = sample;
                     left = sample;
                     aboveLeft = above;
@@ -279,7 +297,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         {
             if (states.Length == 3)
             {
-                ProcessRgbSamples(writer, null, original, reconstructed, states, 0, _height);
+                if (UseLosslessMode) { ProcessRgbSamples<LosslessMode, EncodeOperation>(writer, null, original, reconstructed, states, 0, _height); }
+                else { ProcessRgbSamples<GeneralMode, EncodeOperation>(writer, null, original, reconstructed, states, 0, _height); }
                 return;
             }
             for (var y = 0; y < _height; y++)
@@ -288,7 +307,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 {
                     var firstState = states[0];
                     GetNeighbors(reconstructed, firstState, x, y, out var left, out var above, out var aboveLeft, out var aboveRight);
-                    var context = firstState.Model.GetContext(left, above, aboveLeft, aboveRight, out var sign, out var predicted);
+                    ref var context = ref firstState.Model.GetContext(left, above, aboveLeft, aboveRight, out var sign, out var predicted);
                     if (firstState.Model.IsRunContext(context)
                         && IsSampleRunMode(reconstructed, states, x, y, startStateIndex: 1))
                     {
@@ -296,7 +315,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                         continue;
                     }
 
-                    EncodeRegularSample(writer, original, reconstructed, firstState, GetSampleIndex(x, y, firstState.Component), context, sign, predicted);
+                    EncodeRegularSample<GeneralMode>(writer, original, reconstructed, firstState, GetSampleIndex(x, y, firstState.Component), ref context, sign, predicted);
                     for (var stateIndex = 1; stateIndex < states.Length; stateIndex++)
                     {
                         EncodeRegularSample(writer, original, reconstructed, states[stateIndex], x, y);
@@ -319,7 +338,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         {
             if (states.Length == 3)
             {
-                ProcessRgbSamples(null, reader, null, samples, states, startLine, endLine);
+                if (UseLosslessMode) { ProcessRgbSamples<LosslessMode, DecodeOperation>(null, reader, null, samples, states, startLine, endLine); }
+                else { ProcessRgbSamples<GeneralMode, DecodeOperation>(null, reader, null, samples, states, startLine, endLine); }
                 return;
             }
             for (var y = startLine; y < endLine; y++)
@@ -328,14 +348,14 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 {
                     var firstState = states[0];
                     GetNeighbors(samples, firstState, x, y, out var left, out var above, out var aboveLeft, out var aboveRight);
-                    var context = firstState.Model.GetContext(left, above, aboveLeft, aboveRight, out var sign, out var predicted);
+                    ref var context = ref firstState.Model.GetContext(left, above, aboveLeft, aboveRight, out var sign, out var predicted);
                     if (firstState.Model.IsRunContext(context) && IsSampleRunMode(samples, states, x, y, startStateIndex: 1))
                     {
                         x += DecodeSampleRunMode(reader, samples, states, x, y) - 1;
                         continue;
                     }
 
-                    DecodeRegularSample(reader, samples, firstState, GetSampleIndex(x, y, firstState.Component), context, sign, predicted);
+                    DecodeRegularSample<GeneralMode>(reader, samples, firstState, GetSampleIndex(x, y, firstState.Component), ref context, sign, predicted);
                     for (var stateIndex = 1; stateIndex < states.Length; stateIndex++)
                     {
                         DecodeRegularSample(reader, samples, states[stateIndex], x, y);
@@ -349,8 +369,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             }
         }
 
-        private void ProcessRgbSamples(JpegLsGolombCodeWriter? writer, JpegLsGolombCodeReader? reader,
-            int[]? original, int[] samples, ProcessingState[] states, int startLine, int endLine)
+        private void ProcessRgbSamples<TMode, TOperation>(JpegLsGolombCodeWriter? writer, JpegLsGolombCodeReader? reader,
+            int[]? original, int[] samples, ProcessingState[] states, int startLine, int endLine) where TMode : struct, ICodingMode where TOperation : struct, IScanOperation
         {
             var first = states[0];
             var second = states[1];
@@ -371,6 +391,9 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 var corner0 = first.PreviousPreviousLineFirstSample;
                 var corner1 = second.PreviousPreviousLineFirstSample;
                 var corner2 = third.PreviousPreviousLineFirstSample;
+                var horizontal0 = model.QuantizeGradient(above0 - corner0);
+                var horizontal1 = model.QuantizeGradient(above1 - corner1);
+                var horizontal2 = model.QuantizeGradient(above2 - corner2);
                 var x = 0;
                 while (x < _width)
                 {
@@ -378,13 +401,13 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                     var right0 = next ? samples[aboveIndex + 3] : above0;
                     var right1 = next ? samples[aboveIndex + 4] : above1;
                     var right2 = next ? samples[aboveIndex + 5] : above2;
-                    var context0 = model.GetContext(left0, above0, corner0, right0, out var sign0, out var prediction0);
-                    var context1 = model.GetContext(left1, above1, corner1, right1, out var sign1, out var prediction1);
-                    var context2 = model.GetContext(left2, above2, corner2, right2, out var sign2, out var prediction2);
+                    ref var context0 = ref model.GetContext(left0, above0, corner0, right0, ref horizontal0, out var sign0, out var prediction0);
+                    ref var context1 = ref model.GetContext(left1, above1, corner1, right1, ref horizontal1, out var sign1, out var prediction1);
+                    ref var context2 = ref model.GetContext(left2, above2, corner2, right2, ref horizontal2, out var sign2, out var prediction2);
                     if (model.IsRunContext(context0) && model.IsRunContext(context1) && model.IsRunContext(context2))
                     {
-                        var count = writer != null
-                            ? EncodeSampleRunMode(writer, original!, samples, states, x, y)
+                        var count = default(TOperation).IsEncoding
+                            ? EncodeSampleRunMode(writer!, original!, samples, states, x, y)
                             : DecodeSampleRunMode(reader!, samples, states, x, y);
                         x += count;
                         index += count * 3;
@@ -402,19 +425,22 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                         above0 = hasPreviousLine ? samples[aboveIndex] : 0;
                         above1 = hasPreviousLine ? samples[aboveIndex + 1] : 0;
                         above2 = hasPreviousLine ? samples[aboveIndex + 2] : 0;
+                        horizontal0 = model.QuantizeGradient(above0 - corner0);
+                        horizontal1 = model.QuantizeGradient(above1 - corner1);
+                        horizontal2 = model.QuantizeGradient(above2 - corner2);
                         continue;
                     }
-                    if (writer != null)
+                    if (default(TOperation).IsEncoding)
                     {
-                        EncodeRegularSample(writer, original!, samples, first, index, context0, sign0, prediction0);
-                        EncodeRegularSample(writer, original!, samples, second, index + 1, context1, sign1, prediction1);
-                        EncodeRegularSample(writer, original!, samples, third, index + 2, context2, sign2, prediction2);
+                        EncodeRegularSample<TMode>(writer!, original!, samples, first, index, ref context0, sign0, prediction0);
+                        EncodeRegularSample<TMode>(writer!, original!, samples, second, index + 1, ref context1, sign1, prediction1);
+                        EncodeRegularSample<TMode>(writer!, original!, samples, third, index + 2, ref context2, sign2, prediction2);
                     }
                     else
                     {
-                        DecodeRegularSample(reader!, samples, first, index, context0, sign0, prediction0);
-                        DecodeRegularSample(reader!, samples, second, index + 1, context1, sign1, prediction1);
-                        DecodeRegularSample(reader!, samples, third, index + 2, context2, sign2, prediction2);
+                        DecodeRegularSample<TMode>(reader!, samples, first, index, ref context0, sign0, prediction0);
+                        DecodeRegularSample<TMode>(reader!, samples, second, index + 1, ref context1, sign1, prediction1);
+                        DecodeRegularSample<TMode>(reader!, samples, third, index + 2, ref context2, sign2, prediction2);
                     }
                     left0 = samples[index];
                     left1 = samples[index + 1];
@@ -575,23 +601,23 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             int aboveLeft,
             int aboveRight)
         {
-            var context = state.Model.GetContext(left, above, aboveLeft, aboveRight, out var sign, out var predicted);
+            ref var context = ref state.Model.GetContext(left, above, aboveLeft, aboveRight, out var sign, out var predicted);
             var index = GetSampleIndex(x, y, state.Component);
-            EncodeRegularSample(writer, original, reconstructed, state, index, context, sign, predicted);
+            EncodeRegularSample<GeneralMode>(writer, original, reconstructed, state, index, ref context, sign, predicted);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void EncodeRegularSample(JpegLsGolombCodeWriter writer, int[] original, int[] reconstructed,
-            ProcessingState state, int index, JpegLsRegularContextState context, int sign, int predicted)
+        private void EncodeRegularSample<TMode>(JpegLsGolombCodeWriter writer, int[] original, int[] reconstructed,
+            ProcessingState state, int index, ref JpegLsRegularContextState context, int sign, int predicted) where TMode : struct, ICodingMode
         {
             var parameter = context.GetGolombParameter();
             var correctedPrediction = _traits.CorrectPrediction(predicted + ApplySign(context.C, sign));
-            var errorValue = _traits.ComputeErrorValue(ApplySign(original[index] - correctedPrediction, sign));
-            var mappedError = MapErrorValue(context.GetErrorCorrection(parameter, _nearLossless) ^ errorValue);
+            var errorValue = ComputeRegularError<TMode>(ApplySign(original[index] - correctedPrediction, sign));
+            var mappedError = MapErrorValue(context.GetErrorCorrection(parameter, default(TMode).IsLossless ? 0 : _nearLossless) ^ errorValue);
 
             writer.EncodeMappedValue(parameter, mappedError, _traits.Limit, _traits.QuantizedBitsPerPixel);
-            context.Update(errorValue, _nearLossless, _traits.ResetThreshold);
-            reconstructed[index] = _traits.ComputeReconstructedSample(correctedPrediction, ApplySign(errorValue, sign));
+            context.Update(errorValue, default(TMode).IsLossless ? 0 : _nearLossless, _traits.ResetThreshold);
+            reconstructed[index] = ReconstructRegular<TMode>(correctedPrediction, ApplySign(errorValue, sign));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -603,13 +629,13 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             int y)
         {
             GetNeighbors(samples, state, x, y, out var left, out var above, out var aboveLeft, out var aboveRight);
-            var context = state.Model.GetContext(left, above, aboveLeft, aboveRight, out var sign, out var predicted);
-            DecodeRegularSample(reader, samples, state, GetSampleIndex(x, y, state.Component), context, sign, predicted);
+            ref var context = ref state.Model.GetContext(left, above, aboveLeft, aboveRight, out var sign, out var predicted);
+            DecodeRegularSample<GeneralMode>(reader, samples, state, GetSampleIndex(x, y, state.Component), ref context, sign, predicted);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void DecodeRegularSample(JpegLsGolombCodeReader reader, int[] samples, ProcessingState state,
-            int index, JpegLsRegularContextState context, int sign, int predicted)
+        private void DecodeRegularSample<TMode>(JpegLsGolombCodeReader reader, int[] samples, ProcessingState state,
+            int index, ref JpegLsRegularContextState context, int sign, int predicted) where TMode : struct, ICodingMode
         {
             var parameter = context.GetGolombParameter();
             var correctedPrediction = _traits.CorrectPrediction(predicted + ApplySign(context.C, sign));
@@ -617,11 +643,11 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             var errorValue = UnmapErrorValue(mappedError);
             if (parameter == 0)
             {
-                errorValue ^= context.GetErrorCorrection(parameter, _nearLossless);
+                errorValue ^= context.GetErrorCorrection(parameter, default(TMode).IsLossless ? 0 : _nearLossless);
             }
 
-            context.Update(errorValue, _nearLossless, _traits.ResetThreshold);
-            samples[index] = _traits.ComputeReconstructedSample(
+            context.Update(errorValue, default(TMode).IsLossless ? 0 : _nearLossless, _traits.ResetThreshold);
+            samples[index] = ReconstructRegular<TMode>(
                 correctedPrediction,
                 ApplySign(errorValue, sign));
         }
@@ -823,6 +849,34 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             }
 
             throw new DicomCodecException($"JPEG-LS interleave mode {_interleaveMode} is not supported.");
+        }
+
+        private bool UseLosslessMode => _nearLossless == 0 && (_maximumSampleValue & (_maximumSampleValue + 1)) == 0;
+
+        private interface IScanOperation { bool IsEncoding { get; } }
+        private readonly struct EncodeOperation : IScanOperation { public bool IsEncoding => true; }
+        private readonly struct DecodeOperation : IScanOperation { public bool IsEncoding => false; }
+
+        private interface ICodingMode { bool IsLossless { get; } }
+        private readonly struct LosslessMode : ICodingMode { public bool IsLossless => true; }
+        private readonly struct GeneralMode : ICodingMode { public bool IsLossless => false; }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int ComputeRegularError<TMode>(int error) where TMode : struct, ICodingMode
+        {
+            if (default(TMode).IsLossless)
+            {
+                var half = (_maximumSampleValue + 1) >> 1;
+                return ((error + half) & _maximumSampleValue) - half;
+            }
+            return _traits.ComputeErrorValue(error);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int ReconstructRegular<TMode>(int prediction, int error) where TMode : struct, ICodingMode
+        {
+            return default(TMode).IsLossless ? (prediction + error) & _maximumSampleValue
+                : _traits.ComputeReconstructedSample(prediction, error);
         }
 
         private static int MapErrorValue(int errorValue)

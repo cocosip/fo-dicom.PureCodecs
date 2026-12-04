@@ -3,6 +3,12 @@
 The user explicitly requested JPEG-LS work on 2026-12-04 while JPEG timing
 acceptance remains open. This does not accept the earlier JPEG stage.
 
+This is the historical seven-case checkpoint. The subsequent
+[research and expanded validation](jpegls-research-2026-12-04.md) corrects the
+runner's incomplete JPEG-LS source selection, expands to 23 dataset cases
+from the same supplied fixtures, and records newer code and results. The
+temporary exceptions below do not accept that expanded matrix.
+
 ## Plan and acceptance
 
 - [x] Freeze the current full JPEG-LS comparison outputs and paired timings.

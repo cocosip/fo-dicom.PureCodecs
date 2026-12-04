@@ -18,8 +18,10 @@ internal static class CodecComparison
         new("jpeg_process2_4", DicomTransferSyntax.JPEGProcess2_4, "mono12-smooth mono8-flat rgb8-odd"),
         new("jpeg_lossless_14", DicomTransferSyntax.JPEGProcess14, "mono16-signed rgb8-odd"),
         new("jpeg_lossless_sv1", DicomTransferSyntax.JPEGProcess14SV1, "mono16-signed mono12-smooth rgb8-odd"),
-        new("jpegls_lossless", DicomTransferSyntax.JPEGLSLossless, "mono10-inverted mono16-unsigned rgb8-odd"),
-        new("jpegls_near_lossless", DicomTransferSyntax.JPEGLSNearLossless, "mono12-detail rgb8-odd"),
+        new("jpegls_lossless", DicomTransferSyntax.JPEGLSLossless,
+            "mono8-tiny mono8-flat mono10-inverted mono12-smooth mono12-detail mono14 mono16-signed mono16-unsigned ybr422 rgb8-odd palette8"),
+        new("jpegls_near_lossless", DicomTransferSyntax.JPEGLSNearLossless,
+            "mono8-tiny mono8-flat mono10-inverted mono12-smooth mono12-detail mono14 mono16-signed mono16-unsigned ybr422 rgb8-odd"),
         new("j2k_lossless", DicomTransferSyntax.JPEG2000Lossless, "mono12-detail mono14 palette8"),
         new("j2k_lossy", DicomTransferSyntax.JPEG2000Lossy, "mono12-smooth rgb8-odd"),
         new("htj2k_lossless", DicomTransferSyntax.HTJ2KLossless, "mono12-smooth rgb8-odd"),
@@ -81,7 +83,8 @@ internal static class CodecComparison
                         source = ProbeImage.Read(entry.Path, RawSyntax);
                         rawImages.Add(entry.Path, source);
                     }
-                    var raw = format.Syntax.IsLossy ? source.InRgb() : source;
+                    var raw = format.Syntax.IsLossy || format.Syntax == DicomTransferSyntax.JPEGLSLossless
+                        ? source.InRgb() : source;
                     var (a, b) = await PairAsync(entry.Path, format.Syntax, "encode", prefix);
                     var encodedPure = ProbeImage.Read(a, format.Syntax);
                     var encodedReference = ProbeImage.Read(b, format.Syntax);

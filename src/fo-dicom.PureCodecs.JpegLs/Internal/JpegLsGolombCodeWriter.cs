@@ -1,14 +1,15 @@
 using System.Runtime.CompilerServices;
 using System;
-using System.Collections.Generic;
 
 namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 {
     internal sealed class JpegLsGolombCodeWriter
     {
-        private readonly List<byte> _bytes = new List<byte>();
-        private byte _currentByte;
-        private int _bitCount;
+        private byte[] _bytes = new byte[256];
+        private int _length;
+        private ulong _pending;
+        private int _pendingBits;
+        private bool _stuffNext;
 
         public void Write(int value, int parameter)
         {
@@ -64,18 +65,53 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 throw new ArgumentOutOfRangeException(nameof(bitCount), "JPEG-LS bit count is out of range.");
             }
 
-            while (bitCount > 0)
+            _pending = (_pending << bitCount) | ((uint)value & ((1u << bitCount) - 1));
+            _pendingBits += bitCount;
+            if (_pendingBits >= 32)
             {
-                var count = Math.Min(bitCount, 8 - _bitCount);
-                bitCount -= count;
-                _currentByte |= (byte)(((value >> bitCount) & ((1 << count) - 1)) << (8 - _bitCount - count));
-                _bitCount += count;
-                if (_bitCount == 8)
+                FlushBuffered();
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void FlushBuffered()
+        {
+            while (_pendingBits >= 32)
+            {
+                var word = (uint)(_pending >> (_pendingBits - 32));
+                var inverted = ~word;
+                // Four ordinary bytes can be emitted together without a stuffing transition.
+                if (!_stuffNext && ((inverted - 0x01010101u) & ~inverted & 0x80808080u) == 0)
                 {
-                    _bytes.Add(_currentByte);
-                    _bitCount = _currentByte == 0xFF ? 1 : 0;
-                    _currentByte = 0;
+                    EnsureCapacity(4);
+                    _bytes[_length] = (byte)(word >> 24);
+                    _bytes[_length + 1] = (byte)(word >> 16);
+                    _bytes[_length + 2] = (byte)(word >> 8);
+                    _bytes[_length + 3] = (byte)word;
+                    _length += 4;
+                    _pendingBits -= 32;
                 }
+                else
+                {
+                    FlushByte();
+                }
+            }
+        }
+
+        private void FlushByte()
+        {
+            _pendingBits -= _stuffNext ? 7 : 8;
+            var value = (byte)((_pending >> _pendingBits) & (_stuffNext ? 127u : 255u));
+            EnsureCapacity(1);
+            _bytes[_length++] = value;
+            _stuffNext = value == 255;
+        }
+
+        private void EnsureCapacity(int count)
+        {
+            if (_length > _bytes.Length - count)
+            {
+                Array.Resize(ref _bytes, checked(_bytes.Length * 2));
             }
         }
 
@@ -92,14 +128,22 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
         public byte[] ToArray()
         {
-            if (_bitCount > 0)
+            while (_pendingBits >= (_stuffNext ? 7 : 8))
             {
-                _bytes.Add(_currentByte);
-                _currentByte = 0;
-                _bitCount = 0;
+                FlushByte();
             }
-
-            return _bytes.ToArray();
+            if (_pendingBits != 0 || _stuffNext)
+            {
+                EnsureCapacity(1);
+                _bytes[_length++] = (byte)((_pending & ((1UL << _pendingBits) - 1))
+                    << ((_stuffNext ? 7 : 8) - _pendingBits));
+            }
+            _pending = 0;
+            _pendingBits = 0;
+            _stuffNext = false;
+            var result = new byte[_length];
+            Array.Copy(_bytes, result, _length);
+            return result;
         }
 
     }
