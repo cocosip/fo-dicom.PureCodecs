@@ -84,6 +84,13 @@ Required settings:
 
 Defaults should preserve `fo-dicom.Codecs` behavior unless a compatibility test proves a different default is required.
 
+Matched default encodes use the reference's header layout: omit redundant
+default LSE presets through 12-bit precision and explicitly emit presets
+above 12 bits. Public API regression cases require identical original frame
+bytes for these matched lossless and near-lossless profiles. This header
+decision is recorded in the
+[2026-12-04 optimization report](../development/jpegls-optimization-2026-12-04.md#encoding-compatibility-decision).
+
 ## Encoding Design
 
 For each source frame:

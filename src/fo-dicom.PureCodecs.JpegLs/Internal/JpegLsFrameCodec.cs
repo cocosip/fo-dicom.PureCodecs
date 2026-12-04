@@ -43,7 +43,11 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             var writer = new JpegLsMarkerWriter();
             writer.WriteStandalone(JpegLsMarker.SOI);
             writer.WriteSegment(JpegLsMarker.SOF55, CreateStartOfFramePayload(pixelData));
-            writer.WriteSegment(JpegLsMarker.LSE, CreatePresetCodingParametersPayload(pixelData.BitsStored, nearLossless));
+            // Match the reference's default headers; high precision explicitly carries its presets.
+            if (pixelData.BitsStored > 12)
+            {
+                writer.WriteSegment(JpegLsMarker.LSE, CreatePresetCodingParametersPayload(pixelData.BitsStored, nearLossless));
+            }
             writer.WriteSegment(JpegLsMarker.SOS, CreateStartOfScanPayload(pixelData.SamplesPerPixel, nearLossless, interleaveMode));
             writer.WriteRaw(scan);
             writer.WriteStandalone(JpegLsMarker.EOI);

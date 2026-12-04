@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using System.Collections.Generic;
 
@@ -21,24 +22,21 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 throw new ArgumentOutOfRangeException(nameof(parameter), "JPEG-LS Golomb parameter is out of range.");
             }
 
-            var quotient = value >> parameter;
-            for (var i = 0; i < quotient; i++)
-            {
-                WriteBit(0);
-            }
-
-            WriteBit(1);
-            for (var bit = parameter - 1; bit >= 0; bit--)
-            {
-                WriteBit((value >> bit) & 1);
-            }
+            WriteUnary(value >> parameter);
+            WriteBits(value & ((1 << parameter) - 1), parameter);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void EncodeMappedValue(int parameter, int mappedError, int limit, int quantizedBitsPerPixel)
         {
             var highBits = mappedError >> parameter;
             if (highBits < limit - (quantizedBitsPerPixel + 1))
             {
+                if (highBits + 1 + parameter <= 31)
+                {
+                    WriteBits((1 << parameter) | (mappedError & ((1 << parameter) - 1)), highBits + 1 + parameter);
+                    return;
+                }
                 WriteUnary(highBits);
                 if (parameter > 0)
                 {
@@ -52,11 +50,13 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             WriteBits((mappedError - 1) & ((1 << quantizedBitsPerPixel) - 1), quantizedBitsPerPixel);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void WriteBit(int bit)
         {
             WriteBits(bit & 1, 1);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void WriteBits(int value, int bitCount)
         {
             if (bitCount < 0 || bitCount > 31)
@@ -64,20 +64,30 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 throw new ArgumentOutOfRangeException(nameof(bitCount), "JPEG-LS bit count is out of range.");
             }
 
-            for (var bit = bitCount - 1; bit >= 0; bit--)
+            while (bitCount > 0)
             {
-                WriteRawBit((value >> bit) & 1);
+                var count = Math.Min(bitCount, 8 - _bitCount);
+                bitCount -= count;
+                _currentByte |= (byte)(((value >> bitCount) & ((1 << count) - 1)) << (8 - _bitCount - count));
+                _bitCount += count;
+                if (_bitCount == 8)
+                {
+                    _bytes.Add(_currentByte);
+                    _bitCount = _currentByte == 0xFF ? 1 : 0;
+                    _currentByte = 0;
+                }
             }
         }
 
         private void WriteUnary(int zeros)
         {
-            for (var i = 0; i < zeros; i++)
+            while (zeros > 31)
             {
-                WriteRawBit(0);
+                WriteBits(0, 31);
+                zeros -= 31;
             }
-
-            WriteRawBit(1);
+            WriteBits(0, zeros);
+            WriteBits(1, 1);
         }
 
         public byte[] ToArray()
@@ -92,25 +102,5 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             return _bytes.ToArray();
         }
 
-        private void WriteRawBit(int bit)
-        {
-            _currentByte = (byte)(_currentByte | ((bit & 1) << (7 - _bitCount)));
-            _bitCount++;
-
-            if (_bitCount == 8)
-            {
-                _bytes.Add(_currentByte);
-                if (_currentByte == 0xFF)
-                {
-                    _currentByte = 0;
-                    _bitCount = 1;
-                    return;
-                }
-
-                _currentByte = 0;
-                _bitCount = 0;
-                return;
-            }
-        }
     }
 }

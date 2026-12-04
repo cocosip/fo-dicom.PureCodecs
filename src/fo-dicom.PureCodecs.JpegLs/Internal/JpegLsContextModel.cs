@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 
 namespace FellowOakDicom.PureCodecs.JpegLs.Internal
@@ -15,7 +16,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         public JpegLsContextModel(JpegLsTraits traits)
         {
             Traits = traits ?? throw new ArgumentNullException(nameof(traits));
-            _quantizer = new JpegLsGradientQuantizer(Traits);
+            _quantizer = JpegLsGradientQuantizer.Create(Traits);
 
             var initialA = Math.Max(2, (Traits.Range + 32) / 64);
             _regularContexts = new JpegLsRegularContextState[365];
@@ -27,6 +28,10 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
         public JpegLsTraits Traits { get; }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool IsRunContext(JpegLsRegularContextState context) => ReferenceEquals(context, _regularContexts[0]);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public JpegLsRegularContextState GetRegularContext(int index)
         {
             if (index < 0 || index >= _regularContexts.Length)
@@ -37,14 +42,16 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             return _regularContexts[index];
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public JpegLsRegularContextState GetContext(int q1, int q2, int q3, out int sign)
         {
             var contextId = ComputeContextId(q1, q2, q3);
             sign = BitwiseSign(contextId);
             contextId = ApplySign(contextId, sign);
-            return GetRegularContext(contextId);
+            return _regularContexts[contextId];
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public JpegLsRegularContextState GetContext(int left, int above, int aboveLeft, int aboveRight, out int sign, out int predicted)
         {
             _quantizer.ComputeContext(left, above, aboveLeft, aboveRight, out var q1, out var q2, out var q3);

@@ -101,6 +101,10 @@ internal static class CodecComparison
                     {
                         ProbeImage.CheckLossyEncoders(raw, pureDecoded, referenceDecoded, encodedPureLengths, encodedReferenceLengths);
                     }
+                    if (IsJpegLs() && bytes.Any(frame => frame.FirstDifference.HasValue))
+                    {
+                        throw new InvalidDataException("Matched JPEG-LS encoders produced different frame bytes.");
+                    }
 
                     ScheduleTiming(entry.Path, format.Syntax, "encode", bytes.All(frame => !frame.FirstDifference.HasValue));
                     timings.AddRange(qualified);
@@ -121,13 +125,18 @@ internal static class CodecComparison
                     var (a, b) = await PairAsync(input, RawSyntax, $"decode-{stream}", $"{prefix}-{stream}-raw");
                     var decodedPure = ProbeImage.Read(a, RawSyntax);
                     var decodedReference = ProbeImage.Read(b, RawSyntax);
+                    var decodedBytes = ProbeImage.CompareBytes(decodedPure, decodedReference);
                     await report.WriteLineAsync(JsonSerializer.Serialize(new
                     {
-                        entry.Name, Format = format.Name, Stream = stream, DecodedBinary = ProbeImage.CompareBytes(decodedPure, decodedReference),
+                        entry.Name, Format = format.Name, Stream = stream, DecodedBinary = decodedBytes,
                         PureLayout = decodedPure.Layout, ReferenceLayout = decodedReference.Layout
                     }));
                     ProbeImage.CheckGeometry(encoded, decodedPure);
                     var difference = ProbeImage.CheckDecoded(decodedPure, decodedReference, original, format.Syntax);
+                    if (IsJpegLs() && decodedBytes.Any(frame => frame.FirstDifference.HasValue))
+                    {
+                        throw new InvalidDataException("JPEG-LS decoders produced different bytes on the same input.");
+                    }
                     await report.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Stream = stream, SameStreamMaximumDifference = difference }));
                     if (measure)
                     {
@@ -136,6 +145,9 @@ internal static class CodecComparison
 
                     return decodedReference;
                 }
+
+                bool IsJpegLs() => format.Syntax == DicomTransferSyntax.JPEGLSLossless
+                    || format.Syntax == DicomTransferSyntax.JPEGLSNearLossless;
 
                 async Task<int[]> CheckCodestreamAsync(ProbeImage encoded, string stream, bool generated)
                 {
@@ -187,6 +199,21 @@ internal static class CodecComparison
                     {
                         if (options.Runs == 0)
                         {
+                            if (options.FrameTiming)
+                            {
+                                try
+                                {
+                                    var request = new ComparisonWorker.Request(input, target.UID.UID, null, 0, FrameTiming: true);
+                                    await first.SendAsync(request, operation);
+                                    await second.SendAsync(request, operation);
+                                    (first, second) = (second, first);
+                                }
+                                catch (Exception error) when (error is not OperationCanceledException)
+                                {
+                                    await ReportFailureAsync(operation, error);
+                                    return;
+                                }
+                            }
                             Console.WriteLine($"{entry.Name}\t{format.Name}\t{operation}\t\t\t\tverified");
                             return;
                         }
@@ -235,11 +262,12 @@ internal static class CodecComparison
 
                     async Task BatchAsync(ComparisonWorker worker)
                     {
-                        var response = await worker.SendAsync(new ComparisonWorker.Request(input, target.UID.UID, null, batchSize), operation);
+                        var response = await worker.SendAsync(new ComparisonWorker.Request(input, target.UID.UID, null, batchSize, options.FrameTiming), operation);
                         samples[worker.Side].Add(response.Milliseconds);
                         await batches.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Operation = operation,
                             Worker = worker.Side, Mask = mask.ToString("X", CultureInfo.InvariantCulture), Runs = batchSize, response.Milliseconds,
-                            response.AllocatedBytes }));
+                            response.AllocatedBytes, response.Gen0, response.Gen1, response.Gen2, response.PeakWorkingSetBytes,
+                            Boundary = options.FrameTiming ? "IDicomCodec" : "DicomTranscoder" }));
                     }
                 }
             }
@@ -292,7 +320,7 @@ internal static class CodecComparison
     private sealed record Format(string Name, DicomTransferSyntax Syntax, string Sources);
     private sealed record Case(string Name, string Path, bool IsCompressed, Format Format);
 
-    private sealed record Options(string? Format, string? Case, int Runs, int? Cpu, string Output, bool ReferenceFirst, bool Full)
+    private sealed record Options(string? Format, string? Case, int Runs, int? Cpu, string Output, bool ReferenceFirst, bool Full, bool FrameTiming)
     {
         public static Options Parse(string[] args)
         {
@@ -304,6 +332,7 @@ internal static class CodecComparison
             var verifyOnly = false;
             var referenceFirst = false;
             var full = false;
+            var frameTiming = false;
             for (var index = 0; index < args.Length; index++)
             {
                 switch (args[index])
@@ -316,6 +345,7 @@ internal static class CodecComparison
                     case "--verify-only": verifyOnly = true; break;
                     case "--reference-first": referenceFirst = true; break;
                     case "--full": full = true; break;
+                    case "--frame-timing": frameTiming = true; break;
                     default: throw new ArgumentException($"Unknown comparison option: {args[index]}");
                 }
 
@@ -327,7 +357,11 @@ internal static class CodecComparison
                 throw new ArgumentException("Use a positive run count and a supported format name.");
             }
 
-            return new Options(format, sample, verifyOnly ? 0 : runs, cpu, Path.GetFullPath(output), referenceFirst, full);
+            if (frameTiming && format is not ("jpegls_lossless" or "jpegls_near_lossless"))
+            {
+                throw new ArgumentException("Use --frame-timing with a JPEG-LS --format.");
+            }
+            return new Options(format, sample, verifyOnly ? 0 : runs, cpu, Path.GetFullPath(output), referenceFirst, full, frameTiming);
         }
     }
 }

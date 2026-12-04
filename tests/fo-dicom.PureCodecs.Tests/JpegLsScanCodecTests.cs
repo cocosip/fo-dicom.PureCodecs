@@ -6,6 +6,21 @@ namespace FellowOakDicom.PureCodecs.Tests;
 public sealed class JpegLsScanCodecTests
 {
     [Fact]
+    public void Alternating_small_16_bit_profiles_do_not_allocate_a_full_gradient_range_per_frame()
+    {
+        var samples = Enumerable.Range(0, 31 * 33).Select(index => index * 97 & 65535).ToArray();
+        var lossless = new JpegLsScanCodec(31, 33, 1, 16, 0);
+        var nearLossless = new JpegLsScanCodec(31, 33, 1, 16, 2);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var iteration = 0; iteration < 4; iteration++)
+        {
+            lossless.Encode(samples);
+            nearLossless.Encode(samples);
+        }
+        Assert.InRange((GC.GetAllocatedBytesForCurrentThread() - before) / 8, 0, 100_000);
+    }
+
+    [Fact]
     public void Regular_mode_scan_round_trip_reconstructs_8_bit_samples()
     {
         var samples = new[] { 10, 12, 18, 21, 30, 31, 32, 40, 41, 55, 60, 63 };

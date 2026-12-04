@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 
 namespace FellowOakDicom.PureCodecs.JpegLs.Internal
@@ -18,6 +19,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
         public int N { get; private set; }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int GetGolombParameter()
         {
             var parameter = 0;
@@ -25,10 +27,10 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             {
                 parameter++;
             }
-
             return parameter;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int GetErrorCorrection(int parameter, int nearLossless)
         {
             if (parameter != 0 || nearLossless != 0)
@@ -39,11 +41,13 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             return 2 * B + N - 1 < 0 ? -1 : 0;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Update(int errorValue, int nearLossless)
         {
             Update(errorValue, nearLossless, resetThreshold: 64);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Update(int errorValue, int nearLossless, int resetThreshold)
         {
             A += Math.Abs(errorValue);

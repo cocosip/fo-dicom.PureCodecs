@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System;
 using FellowOakDicom.Imaging.Codec;
 
@@ -7,9 +8,10 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
     {
         private readonly byte[] _bytes;
         private int _position;
-        private int _currentByte;
+        private uint _currentByte;
         private int _bitsRemaining;
         private bool _previousByteWasFF;
+        private static readonly byte[] LeadingZeros = CreateLeadingZeros();
 
         public JpegLsGolombCodeReader(byte[] bytes)
         {
@@ -23,28 +25,24 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 throw new ArgumentOutOfRangeException(nameof(parameter), "JPEG-LS Golomb parameter is out of range.");
             }
 
-            var quotient = 0;
-            while (ReadBit() == 0)
-            {
-                quotient++;
-            }
-
-            var remainder = 0;
-            for (var i = 0; i < parameter; i++)
-            {
-                remainder = (remainder << 1) | ReadBit();
-            }
-
-            return (quotient << parameter) | remainder;
+            return (ReadUnary() << parameter) | ReadBits(parameter);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int DecodeMappedValue(int parameter, int limit, int quantizedBitsPerPixel)
         {
-            var highBits = 0;
-            while (ReadBit() == 0)
+            var remaining = _currentByte << (32 - _bitsRemaining);
+            if (_bitsRemaining != 0 && remaining != 0)
             {
-                highBits++;
+                var zeros = CountLeadingZeros(remaining);
+                var count = zeros + 1 + parameter;
+                if (zeros < limit - quantizedBitsPerPixel - 1 && count <= _bitsRemaining)
+                {
+                    _bitsRemaining -= count;
+                    return (zeros << parameter) | (int)((_currentByte >> _bitsRemaining) & ((1u << parameter) - 1));
+                }
             }
+            var highBits = ReadUnary();
 
             if (highBits >= limit - (quantizedBitsPerPixel + 1))
             {
@@ -54,6 +52,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             return parameter == 0 ? highBits : (highBits << parameter) + ReadBits(parameter);
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public int ReadBits(int bitCount)
         {
             if (bitCount < 0 || bitCount > 31)
@@ -62,14 +61,65 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             }
 
             var value = 0;
-            for (var i = 0; i < bitCount; i++)
+            while (bitCount > 0)
             {
-                value = (value << 1) | ReadBit();
+                if (_bitsRemaining == 0)
+                {
+                    FillByte();
+                }
+                var count = Math.Min(bitCount, _bitsRemaining);
+                _bitsRemaining -= count;
+                bitCount -= count;
+                value = (value << count) | (int)((_currentByte >> _bitsRemaining) & ((1u << count) - 1));
             }
 
             return value;
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private int ReadUnary()
+        {
+            var zeros = 0;
+            while (true)
+            {
+                if (_bitsRemaining == 0)
+                {
+                    FillByte();
+                }
+                var remaining = _currentByte << (32 - _bitsRemaining);
+                if (remaining != 0)
+                {
+                    var count = CountLeadingZeros(remaining);
+                    _bitsRemaining -= count + 1;
+                    return zeros + count;
+                }
+                zeros += _bitsRemaining;
+                _bitsRemaining = 0;
+            }
+        }
+
+        private static byte[] CreateLeadingZeros()
+        {
+            var table = new byte[256];
+            table[0] = 8;
+            for (var value = 1; value < table.Length; value++)
+            {
+                table[value] = (byte)(table[value >> 1] - 1);
+            }
+            return table;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int CountLeadingZeros(uint value)
+        {
+            if (value >= 0x10000)
+            {
+                return value >= 0x1000000 ? LeadingZeros[value >> 24] : 8 + LeadingZeros[value >> 16];
+            }
+            return value >= 0x100 ? 16 + LeadingZeros[value >> 8] : 24 + LeadingZeros[value];
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int ReadBit()
         {
             if (_bitsRemaining == 0)
@@ -78,7 +128,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             }
 
             _bitsRemaining--;
-            return (_currentByte >> _bitsRemaining) & 1;
+            return (int)(_currentByte >> _bitsRemaining) & 1;
         }
 
         public void ReadRestartMarker(byte expectedMarker, int completedLineCount)
@@ -121,8 +171,20 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             }
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private void FillByte()
         {
+            // Read ahead only ordinary bytes, so stuffing and restart markers keep their scalar handling.
+            if (!_previousByteWasFF && _position <= _bytes.Length - 4
+                && _bytes[_position] != 0xFF && _bytes[_position + 1] != 0xFF
+                && _bytes[_position + 2] != 0xFF && _bytes[_position + 3] != 0xFF)
+            {
+                _currentByte = ((uint)_bytes[_position] << 24) | ((uint)_bytes[_position + 1] << 16)
+                    | ((uint)_bytes[_position + 2] << 8) | _bytes[_position + 3];
+                _position += 4;
+                _bitsRemaining = 32;
+                return;
+            }
             if (_position >= _bytes.Length)
             {
                 throw new DicomCodecException("JPEG-LS Golomb code exceeds the input buffer.");
@@ -140,6 +202,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
         private void AlignToByteBoundary()
         {
+            // Unconsumed ordinary bytes must still precede the expected restart marker.
+            _position -= _bitsRemaining / 8;
             _currentByte = 0;
             _bitsRemaining = 0;
             _previousByteWasFF = false;

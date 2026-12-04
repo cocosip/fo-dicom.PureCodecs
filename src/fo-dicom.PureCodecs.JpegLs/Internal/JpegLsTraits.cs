@@ -1,9 +1,14 @@
+using System.Runtime.CompilerServices;
 using System;
 
 namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 {
     internal sealed class JpegLsTraits
     {
+        private readonly int _quantizationFactor;
+        private readonly int _reconstructionRange;
+        private readonly int _losslessMask;
+        private readonly long _quantizationReciprocal;
         private JpegLsTraits(
             int maximumSampleValue,
             int nearLossless,
@@ -24,6 +29,11 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             Threshold1 = threshold1;
             Threshold2 = threshold2;
             Threshold3 = threshold3;
+            _quantizationFactor = 2 * nearLossless + 1;
+            _reconstructionRange = range * _quantizationFactor;
+            _losslessMask = nearLossless == 0 && ((maximumSampleValue + 1) & maximumSampleValue) == 0
+                ? maximumSampleValue : -1;
+            _quantizationReciprocal = ((1L << 32) + _quantizationFactor - 1) / _quantizationFactor;
         }
 
         public int MaximumSampleValue { get; }
@@ -125,6 +135,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 threshold3);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int CorrectPrediction(int prediction)
         {
             if (prediction < 0)
@@ -135,31 +146,34 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             return prediction > MaximumSampleValue ? MaximumSampleValue : prediction;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int ComputeErrorValue(int errorValue)
         {
             return ModuloRange(Quantize(errorValue));
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int ComputeReconstructedSample(int prediction, int errorValue)
         {
-            var value = prediction + errorValue * (2 * NearLossless + 1);
-            if (NearLossless == 0 && ((MaximumSampleValue + 1) & MaximumSampleValue) == 0)
+            if (_losslessMask >= 0)
             {
-                return value & MaximumSampleValue;
+                return (prediction + errorValue) & _losslessMask;
             }
+            var value = prediction + errorValue * _quantizationFactor;
 
             if (value < -NearLossless)
             {
-                value += Range * (2 * NearLossless + 1);
+                value += _reconstructionRange;
             }
             else if (value > MaximumSampleValue + NearLossless)
             {
-                value -= Range * (2 * NearLossless + 1);
+                value -= _reconstructionRange;
             }
 
             return CorrectPrediction(value);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int ModuloRange(int errorValue)
         {
             if (errorValue < 0)
@@ -175,11 +189,13 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             return errorValue;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool IsNear(int left, int right)
         {
             return Math.Abs(left - right) <= NearLossless;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int Quantize(int errorValue)
         {
             if (NearLossless == 0)
@@ -189,10 +205,19 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
             if (errorValue > 0)
             {
-                return (errorValue + NearLossless) / (2 * NearLossless + 1);
+                return DivideQuantization(errorValue + NearLossless);
             }
 
-            return -((NearLossless - errorValue) / (2 * NearLossless + 1));
+            return -DivideQuantization(NearLossless - errorValue);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int DivideQuantization(int numerator)
+        {
+            // For 16-bit samples, reciprocal rounding is smaller than 1 / divisor.
+            return (uint)numerator <= 65790u
+                ? (int)((numerator * _quantizationReciprocal) >> 32)
+                : numerator / _quantizationFactor;
         }
 
         private static void ComputeThresholds(int maximumSampleValue, int nearLossless, out int threshold1, out int threshold2, out int threshold3)

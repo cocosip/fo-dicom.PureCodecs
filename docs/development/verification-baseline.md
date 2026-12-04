@@ -41,6 +41,13 @@ smoke passed on modern .NET and .NET Framework 4.7.2. The original JPEG
 Baseline `mono8-flat` now passes both encoders and both decoders. The release
 figures below remain the 2026-11-05 snapshot.
 
+The subsequent [2026-12-04 JPEG-LS optimization](jpegls-optimization-2026-12-04.md)
+passed **988/988** Release tests (702 managed and 286 reference tests), with
+zero failures or skips. Both encoders' original frame bytes and both decoders'
+bytes on each original stream match. Package consumer smoke passed on modern
+.NET and .NET Framework 4.7.2. The report records the unmet original 1.20x
+performance target and the explicitly scoped temporary limits separately.
+
 | Check | Result |
 | --- | --- |
 | Release test suite | `934` passed, `0` failed, `0` skipped |
@@ -72,7 +79,7 @@ The `Requires=NativeReference` tests compare against the `fo-dicom.Codecs`
 native codecs. They require Windows because the reference native libraries
 corrupt the process heap on Linux, so the Linux CI gate excludes them. On
 Windows, run them with `--filter-trait "Requires=NativeReference"` instead of
-`--filter-not-trait`. The current split is 698 pure-codec tests and 273
+`--filter-not-trait`. The current split is 702 pure-codec tests and 286
 reference-comparison tests; run the two halves in separate processes, because
 mixing them in one process lets the reference heap corruption abort the host
 intermittently.

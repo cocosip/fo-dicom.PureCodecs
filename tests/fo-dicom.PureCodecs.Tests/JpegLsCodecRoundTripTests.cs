@@ -14,6 +14,67 @@ namespace FellowOakDicom.PureCodecs.Tests;
 [Trait("Requires", "NativeReference")]
 public sealed class JpegLsCodecRoundTripTests
 {
+    [Theory]
+    [InlineData(8, 0, 1)]
+    [InlineData(10, 0, 1)]
+    [InlineData(12, 0, 1)]
+    [InlineData(16, 0, 1)]
+    [InlineData(8, 2, 1)]
+    [InlineData(12, 2, 1)]
+    [InlineData(16, 2, 1)]
+    [InlineData(8, 0, 3)]
+    [InlineData(8, 2, 3)]
+    [InlineData(8, 3, 1)]
+    [InlineData(12, 3, 1)]
+    [InlineData(16, 3, 1)]
+    [InlineData(8, 3, 3)]
+    public void Matched_encoders_emit_identical_frames_and_both_decoders_agree(int precision, int near, int components)
+    {
+        var values = Enumerable.Range(0, 63 * components)
+            .Select(index => (index * 997 + index * index * 31) & ((1 << precision) - 1)).ToArray();
+        var bytes = precision <= 8 ? values.Select(value => (byte)value).ToArray()
+            : values.SelectMany(value => new[] { (byte)value, (byte)(value >> 8) }).ToArray();
+        var dataset = components == 3
+            ? DicomPixelDataFixtures.CreateRgbInterleaved(rows: 7, columns: 9, frame: bytes)
+            : precision <= 8
+                ? DicomPixelDataFixtures.CreateMonochrome8(rows: 7, columns: 9, frame: bytes)
+                : DicomPixelDataFixtures.CreateMonochrome16(rows: 7, columns: 9, frame: bytes);
+        dataset.AddOrUpdate(DicomTag.BitsStored, (ushort)precision);
+        dataset.AddOrUpdate(DicomTag.HighBit, (ushort)(precision - 1));
+        var source = DicomPixelData.Create(dataset);
+        var syntax = near == 0 ? DicomTransferSyntax.JPEGLSLossless : DicomTransferSyntax.JPEGLSNearLossless;
+        IDicomCodec pure = near == 0 ? new DicomJpegLsLosslessCodec() : new DicomJpegLsNearLosslessCodec();
+        IDicomCodec reference = near == 0 ? new NativeJpegLsLosslessCodec()
+            : new FellowOakDicom.Imaging.NativeCodec.DicomJpegLsNearLosslessCodec();
+        var a = CreateTargetPixelData(source, syntax);
+        var b = CreateTargetPixelData(source, syntax);
+        pure.Encode(source, a, new DicomJpegLsParams { AllowedError = near });
+        reference.Encode(source, b, new FellowOakDicom.Imaging.NativeCodec.DicomJpegLsCodec.DicomJpegLsParams { AllowedError = near });
+
+        Assert.Equal(b.GetFrame(0).Data, a.GetFrame(0).Data);
+        foreach (var encoded in new[] { a, b })
+        {
+            var decodedPure = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
+            var decodedReference = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
+            pure.Decode(encoded, decodedPure, pure.GetDefaultParameters());
+            reference.Decode(encoded, decodedReference, reference.GetDefaultParameters());
+            PixelDataAssertions.FramesMatchExactly(decodedReference, decodedPure);
+            if (near == 0)
+            {
+                PixelDataAssertions.FramesMatchExactly(source, decodedPure);
+            }
+            else
+            {
+                var actual = decodedPure.GetFrame(0).Data;
+                for (var index = 0; index < values.Length; index++)
+                {
+                    var sample = precision <= 8 ? actual[index] : actual[2 * index] | actual[2 * index + 1] << 8;
+                    Assert.InRange(Math.Abs(sample - values[index]), 0, near);
+                }
+            }
+        }
+    }
+
     [Fact]
     public void Default_parameters_match_native_tools_near_lossless_error()
     {

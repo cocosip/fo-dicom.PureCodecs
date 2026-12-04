@@ -92,6 +92,12 @@ capability and vector width, with a scalar fallback. An unavailable ARM64
 host is a coverage note, not a prerequisite for work or acceptance on the
 current host.
 
+The user explicitly requested JPEG-LS work next. The
+[2026-12-04 JPEG-LS report](jpegls-optimization-2026-12-04.md) records the
+optimization experiments, original byte comparisons and paired CPU-20
+measurements. This change of work order does not accept the earlier JPEG
+timing misses.
+
 To reproduce independent process rounds with the frozen corpus, build the
 standalone benchmark in Release, then run:
 
@@ -105,6 +111,16 @@ process round, saves the host settings and frozen fixture hashes, and retains
 both ordered timing batches. It reports weighted encode means, decode
 medians, both mean times, and paired-batch spread. Validation failures,
 missing fixtures or rounds, and required retests prevent a successful exit.
+
+For JPEG-LS, add `-FrameTiming` to time public `IDicomCodec` calls after the
+same complete DICOM qualification. Each batch also checks the direct codec's
+warm output against that worker's public transcoder bytes and layout. Fresh
+destination wrappers are prepared outside timing; codec allocation, copies,
+packing and color conversion remain timed. `batches.jsonl` records the
+boundary, allocation, GC deltas and cumulative worker-process peak working
+set, which includes qualification and earlier cases. `--frame-timing` on the
+standalone command accepts a JPEG-LS `--format`; it also supports
+`--verify-only` without timing.
 
 1. **Choose the first open stage.** Read the latest stage report if one is
    available. Begin with RLE for the first run and use the order below for
@@ -764,6 +780,12 @@ changing the compression trade-off.
   and require byte-stable encoded output and exact decoded data and tags on
   the frozen input matrix. Changes to output semantics require an explicit
   design decision and corresponding regression checks.
+- For the matched default JPEG-LS benchmark profiles, additionally require
+  byte-identical original frame payloads from the two encoders and exact
+  native bytes from both decoders on each original stream. The
+  [header compatibility decision](jpegls-optimization-2026-12-04.md#encoding-compatibility-decision)
+  aligns redundant default preset signaling. A mismatch fails the row before
+  timing; no stream is edited to make the comparison pass.
 
 ### Official HTJ2K Failures
 
@@ -838,6 +860,12 @@ the public DICOM correctness and interoperability checks for each family.
 | JPEG-LS | CharLS | 1.20 | 1.20 |
 | Classic JPEG 2000 | OpenJPEG | 1.20 | 1.20 |
 | HTJ2K | OpenJPH via the repaired fo-dicom.Codecs native bridge | 1.20 | 1.20 |
+
+The [2026-12-04 JPEG-LS exceptions](jpegls-optimization-2026-12-04.md#final-measurements-and-temporary-limits)
+record user-authorized temporary limits for the listed frozen cases after
+thirteen optimization experiments. They increase the original limit in 0.10x
+steps and do not change the global table, correctness requirements, or default
+benchmark classifier. The original JPEG-LS 1.20x target remains unmet.
 
 The [JPEG checkpoint](#jpeg-baseline) records historical frame measurements
 and the latest public API screening. Run any direct C/C++ frame benchmarks

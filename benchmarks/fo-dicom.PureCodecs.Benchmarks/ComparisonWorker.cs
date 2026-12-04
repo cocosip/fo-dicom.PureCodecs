@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using FellowOakDicom;
+using FellowOakDicom.Imaging;
 using FellowOakDicom.Imaging.Codec;
 using Native = FellowOakDicom.Imaging.NativeCodec;
 
@@ -95,6 +96,10 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
         var source = input.InternalTransferSyntax;
         var sourceParams = Parameters(side, source, false, input);
         var targetParams = Parameters(side, target, true, input);
+        if (request.FrameTiming)
+        {
+            return ExecuteJpegLsFrames(side, request, input, target, sourceParams, targetParams);
+        }
         DicomDataset Invoke() => new DicomTranscoder(source, target, sourceParams, targetParams).Transcode(input);
 
         var output = Invoke();
@@ -119,6 +124,86 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
         var allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
         GC.KeepAlive(output);
         return new Response(elapsed.TotalMilliseconds / request.Runs, allocated / request.Runs, null);
+    }
+
+    private static Response ExecuteJpegLsFrames(string side, Request request, DicomDataset input,
+        DicomTransferSyntax target, DicomCodecParams? sourceParams, DicomCodecParams? targetParams)
+    {
+        var encode = target.IsEncapsulated;
+        var syntax = encode ? target : input.InternalTransferSyntax;
+        var lossless = syntax == DicomTransferSyntax.JPEGLSLossless;
+        if (!lossless && syntax != DicomTransferSyntax.JPEGLSNearLossless)
+        {
+            throw new ArgumentException("Frame timing currently supports JPEG-LS only.");
+        }
+        IDicomCodec codec = side == "pure"
+            ? lossless ? new JpegLs.DicomJpegLsLosslessCodec() : new JpegLs.DicomJpegLsNearLosslessCodec()
+            : lossless ? new Native.DicomJpegLsLosslessCodec() : new Native.DicomJpegLsNearLosslessCodec();
+        var parameters = (encode ? targetParams : sourceParams) ?? codec.GetDefaultParameters();
+        var source = DicomPixelData.Create(input);
+        DicomPixelData CreateTarget()
+        {
+            var dataset = new DicomDataset(target)
+            {
+                { DicomTag.PhotometricInterpretation, source.PhotometricInterpretation.Value },
+                { DicomTag.Rows, source.Height }, { DicomTag.Columns, source.Width },
+                { DicomTag.BitsAllocated, source.BitsAllocated }, { DicomTag.BitsStored, source.BitsStored },
+                { DicomTag.HighBit, source.HighBit }, { DicomTag.PixelRepresentation, (ushort)source.PixelRepresentation },
+                { DicomTag.SamplesPerPixel, source.SamplesPerPixel }
+            };
+            if (source.SamplesPerPixel > 1)
+            {
+                dataset.Add(DicomTag.PlanarConfiguration, (ushort)source.PlanarConfiguration);
+            }
+            return DicomPixelData.Create(dataset, true);
+        }
+        void Invoke(DicomPixelData output)
+        {
+            if (encode) { codec.Encode(source, output, parameters); }
+            else { codec.Decode(source, output, parameters); }
+        }
+
+        var warm = CreateTarget();
+        Invoke(warm);
+        var expected = DicomPixelData.Create(new DicomTranscoder(input.InternalTransferSyntax, target, sourceParams, targetParams).Transcode(input));
+        if (warm.NumberOfFrames != expected.NumberOfFrames || warm.Width != expected.Width || warm.Height != expected.Height
+            || warm.BitsAllocated != expected.BitsAllocated || warm.BitsStored != expected.BitsStored || warm.HighBit != expected.HighBit
+            || warm.PixelRepresentation != expected.PixelRepresentation || warm.SamplesPerPixel != expected.SamplesPerPixel
+            || warm.PhotometricInterpretation != expected.PhotometricInterpretation
+            || (warm.SamplesPerPixel > 1 && warm.PlanarConfiguration != expected.PlanarConfiguration))
+        {
+            throw new InvalidDataException("Frame API output layout differs from the validated transcoder output.");
+        }
+        for (var frame = 0; frame < warm.NumberOfFrames; frame++)
+        {
+            if (!warm.GetFrame(frame).Data.AsSpan().SequenceEqual(expected.GetFrame(frame).Data))
+            {
+                throw new InvalidDataException($"Frame API output bytes differ from the validated transcoder at frame {frame}.");
+            }
+        }
+        if (request.Runs == 0) { return new Response(0, 0, null); }
+        var outputs = new DicomPixelData?[request.Runs];
+        for (var index = 0; index < outputs.Length; index++) { outputs[index] = CreateTarget(); }
+        var gen0 = GC.CollectionCount(0);
+        var gen1 = GC.CollectionCount(1);
+        var gen2 = GC.CollectionCount(2);
+        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        var start = Stopwatch.GetTimestamp();
+        for (var index = 0; index < outputs.Length; index++)
+        {
+            var output = outputs[index]!;
+            Invoke(output);
+            GC.KeepAlive(output);
+            outputs[index] = null;
+        }
+        var elapsed = Stopwatch.GetElapsedTime(start);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+        var collected0 = GC.CollectionCount(0) - gen0;
+        var collected1 = GC.CollectionCount(1) - gen1;
+        var collected2 = GC.CollectionCount(2) - gen2;
+        using var process = Process.GetCurrentProcess();
+        return new Response(elapsed.TotalMilliseconds / request.Runs, allocated / request.Runs, null,
+            collected0, collected1, collected2, process.PeakWorkingSet64);
     }
 
     private static DicomCodecParams? Parameters(string side, DicomTransferSyntax syntax, bool encode, DicomDataset input)
@@ -240,6 +325,7 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
 
     public void Dispose() => Stop();
 
-    public sealed record Request(string Input, string Target, string? Output, int Runs);
-    public sealed record Response(double Milliseconds, long AllocatedBytes, string? Error);
+    public sealed record Request(string Input, string Target, string? Output, int Runs, bool FrameTiming = false);
+    public sealed record Response(double Milliseconds, long AllocatedBytes, string? Error,
+        int? Gen0 = null, int? Gen1 = null, int? Gen2 = null, long? PeakWorkingSetBytes = null);
 }

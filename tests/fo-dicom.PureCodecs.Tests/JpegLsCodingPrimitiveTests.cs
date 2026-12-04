@@ -5,6 +5,45 @@ namespace FellowOakDicom.PureCodecs.Tests;
 
 public sealed class JpegLsCodingPrimitiveTests
 {
+    [Fact]
+    public void Near_lossless_quantization_matches_integer_division_for_every_16_bit_error_and_near()
+    {
+        for (var near = 1; near <= 255; near++)
+        {
+            var traits = JpegLsTraits.CreateDefault(65535, near, 64);
+            for (var error = -65535; error <= 65535; error++)
+            {
+                var quantized = error > 0 ? (error + near) / (2 * near + 1) : -((near - error) / (2 * near + 1));
+                var expected = ((quantized + traits.Range / 2) % traits.Range + traits.Range) % traits.Range - traits.Range / 2;
+                var actual = traits.ComputeErrorValue(error);
+                if (actual != expected)
+                {
+                    Assert.Fail($"NEAR={near}, error={error}, expected={expected}, actual={actual}");
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void Golomb_read_ahead_does_not_hide_unused_bytes_before_a_restart_marker()
+    {
+        var reader = new JpegLsGolombCodeReader(new byte[] { 0x80, 0, 0, 0, 0xFF, JpegLsMarker.RST0 });
+        Assert.Equal(1, reader.ReadBit());
+        Assert.Throws<FellowOakDicom.Imaging.Codec.DicomCodecException>(() => reader.ReadRestartMarker(JpegLsMarker.RST0, 1));
+    }
+
+    [Fact]
+    public void Golomb_bulk_reads_preserve_stuffed_bits_and_restart_boundaries()
+    {
+        var reader = new JpegLsGolombCodeReader(new byte[] { 0x12, 0x34, 0x56, 0x78, 0xFF, 0x55, 0xFF, JpegLsMarker.RST0, 0xA0 });
+        Assert.Equal(0x1234567, reader.ReadBits(28));
+        Assert.Equal(8, reader.ReadBits(4));
+        Assert.Equal(255, reader.ReadBits(8));
+        Assert.Equal(0x55, reader.ReadBits(7));
+        reader.ReadRestartMarker(JpegLsMarker.RST0, 1);
+        Assert.Equal(5, reader.ReadBits(3));
+    }
+
     [Theory]
     [InlineData(0, 0)]
     [InlineData(1, 0)]

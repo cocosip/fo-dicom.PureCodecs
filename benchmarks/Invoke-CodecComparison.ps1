@@ -4,7 +4,8 @@ param(
     [ValidateRange(3, 100)][int]$Rounds = 3,
     [ValidateRange(10, 100000)][int]$Runs = 63,
     [Parameter(Mandatory)][string]$Output,
-    [switch]$ReferenceFirst
+    [switch]$ReferenceFirst,
+    [switch]$FrameTiming
 )
 
 function Assert-ComparisonFixtures($Directory, $Manifest) {
@@ -55,6 +56,7 @@ try {
         TieredCompilation = $env:DOTNET_TieredCompilation
         PowerPlan = (powercfg /getactivescheme | Out-String).Trim()
         StartingRevision = (git rev-parse HEAD)
+        Boundary = if ($FrameTiming) { 'IDicomCodec' } else { 'DicomTranscoder' }
     } | ConvertTo-Json | Set-Content (Join-Path $root 'host.json')
     foreach ($syntax in $Format) {
         for ($round = 1; $round -le $Rounds; $round++) {
@@ -62,6 +64,7 @@ try {
             $arguments = @($executable, '--compare', '--full', '--format', $syntax,
                 '--cpu', $Cpu, '--runs', $Runs, '--output', $directory)
             if (($round % 2 -eq 0) -xor $ReferenceFirst.IsPresent) { $arguments += '--reference-first' }
+            if ($FrameTiming) { $arguments += '--frame-timing' }
             & dotnet @arguments 2>&1 | Tee-Object -FilePath (Join-Path $root "$syntax-$round.log") | Write-Host
             $runExit = $LASTEXITCODE
             if ($runExit -ne 0) { $failures += "${syntax}/${round}: comparison exit $runExit" }
