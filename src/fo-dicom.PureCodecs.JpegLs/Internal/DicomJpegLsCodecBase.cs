@@ -33,7 +33,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             if (TransferSyntax == DicomTransferSyntax.JPEGLSNearLossless
                 && oldPixelData.PhotometricInterpretation == PhotometricInterpretation.PaletteColor)
             {
-                throw new DicomCodecException("JPEG-LS Near-Lossless cannot quantize PALETTE COLOR lookup indices. Use lossless encoding or convert to RGB.");
+                throw new DicomCodecException("DICOM does not permit PALETTE COLOR with the JPEG-LS Near-Lossless transfer syntax, including AllowedError=0. Use lossless encoding or convert to RGB.");
             }
             var jpegLsParameters = parameters as DicomJpegLsParams ?? new DicomJpegLsParams();
             var nearLossless = TransferSyntax == DicomTransferSyntax.JPEGLSNearLossless ? jpegLsParameters.AllowedError : 0;
@@ -60,6 +60,10 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
         public void Decode(DicomPixelData oldPixelData, DicomPixelData newPixelData, DicomCodecParams parameters)
         {
+            if (oldPixelData.PhotometricInterpretation == PhotometricInterpretation.YbrFull422)
+            {
+                throw new DicomCodecException("YBR_FULL_422 is not a valid JPEG-LS Photometric Interpretation. The color domain cannot be inferred from the compressed components.");
+            }
             for (var frame = 0; frame < oldPixelData.NumberOfFrames; frame++)
             {
                 try
@@ -101,15 +105,16 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                     throw new DicomCodecException("JPEG-LS planar YBR_FULL_422 encoding is not supported.");
                 }
 
-                if (pixelData.SamplesPerPixel != 3 || pixelData.BitsStored > 8)
+                if (pixelData.SamplesPerPixel != 3 || pixelData.BitsAllocated != 8)
                 {
-                    throw new DicomCodecException("JPEG-LS planar conversion supports only three-component images with BitsStored <= 8.");
+                    throw new DicomCodecException("JPEG-LS planar conversion supports only three-component images with BitsAllocated = 8.");
                 }
 
                 normalized = PixelDataConverter.PlanarToInterleaved24(normalized);
             }
 
-            if (pixelData.PhotometricInterpretation == PhotometricInterpretation.YbrFull)
+            if (pixelData.PhotometricInterpretation == PhotometricInterpretation.YbrFull
+                && pixelData.BitsAllocated == 8)
             {
                 normalized = PixelDataConverter.YbrFullToRgb(normalized);
             }
@@ -143,7 +148,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             }
 
             target.PlanarConfiguration = PlanarConfiguration.Interleaved;
-            if (source.PhotometricInterpretation == PhotometricInterpretation.YbrFull
+            if ((source.PhotometricInterpretation == PhotometricInterpretation.YbrFull && source.BitsAllocated == 8)
                 || source.PhotometricInterpretation == PhotometricInterpretation.YbrFull422)
             {
                 target.PhotometricInterpretation = PhotometricInterpretation.Rgb;

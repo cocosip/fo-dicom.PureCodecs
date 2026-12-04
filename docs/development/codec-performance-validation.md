@@ -106,6 +106,17 @@ fail the reference decoder and remain failed interoperability rows. The
 expanded performance target remains 1.20x; earlier narrow-case exceptions
 do not establish expanded-stage acceptance.
 
+The subsequent [JPEG-LS color correctness repair](jpegls-correctness-2026-12-04.md)
+preserves 16-bit-container YBR_FULL components and explicitly rejects invalid
+compressed YBR_FULL_422 metadata, and prevents 16-bit containers from entering
+the byte-oriented planar converter. Release regression passes 1007/1007 tests.
+The two published-reference failures are traced to its C# DICOM wrapper;
+rebuilding only that wrapper as a complete normally restored NuGet package
+makes the same 23 cases pass, including exact encoded-frame bytes and
+same-stream decoded bytes. The ordinary dependency remains the published
+package; its failures are not accepted or hidden. Correctness work takes
+priority, with no new performance timings or codec-stage advancement.
+
 To reproduce independent process rounds with the frozen corpus, build the
 standalone benchmark in Release, then run:
 

@@ -55,6 +55,15 @@ or skips). The JPEG-LS runner now covers 23 dataset cases using the unchanged
 byte checks; both original YBR reference outputs fail reference decoding.
 The broader interoperability and original 1.20x timing gates remain open.
 
+The subsequent [JPEG-LS color correctness repair](jpegls-correctness-2026-12-04.md)
+passes **1007/1007** Release tests (719 managed and 288 reference, zero
+failures or skips), plus package consumer smoke on modern .NET and .NET
+Framework 4.7.2. The new cases preserve valid YBR_FULL component values and
+reject ambiguous invalid JPEG-LS YBR_FULL_422 metadata. The same 23 benchmark
+cases pass exact encoding and four-way decoding with a complete repaired
+reference NuGet package; the published reference's two invalid-output rows
+remain failures. The tracked dependency still uses the published package.
+
 | Check | Result |
 | --- | --- |
 | Release test suite | `934` passed, `0` failed, `0` skipped |
@@ -86,7 +95,7 @@ The `Requires=NativeReference` tests compare against the `fo-dicom.Codecs`
 native codecs. They require Windows because the reference native libraries
 corrupt the process heap on Linux, so the Linux CI gate excludes them. On
 Windows, run them with `--filter-trait "Requires=NativeReference"` instead of
-`--filter-not-trait`. The current split is 702 pure-codec tests and 286
+`--filter-not-trait`. The current split is 719 pure-codec tests and 288
 reference-comparison tests; run the two halves in separate processes, because
 mixing them in one process lets the reference heap corruption abort the host
 intermittently.
@@ -123,7 +132,7 @@ publish, and create a GitHub Release.
   Process 1 accepts 8-bit samples; Process 2/4 also accepts 12-bit monochrome
   and 12-bit RGB SF444 in 16-bit containers, but not 12-bit SF422 encoding.
 - JPEG-LS planar normalization is limited to three components with
-  `BitsStored <= 8`; planar `YBR_FULL_422` is rejected.
+  `BitsAllocated = 8`; planar `YBR_FULL_422` is rejected.
 - JPEG 2000 accepts raw codestreams only. Part 2 multi-component, JPIP, JPT, and
   component subsampling are out of scope. JP2-wrapped frames are rejected.
 - JPEG XL is not part of Phase 1 because `fo-dicom.Codecs` marks it as in

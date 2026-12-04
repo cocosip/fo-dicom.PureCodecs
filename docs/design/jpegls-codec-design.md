@@ -85,9 +85,10 @@ Required settings:
 Defaults should preserve `fo-dicom.Codecs` behavior unless a compatibility test proves a different default is required.
 
 The Near-Lossless transfer syntax rejects PALETTE COLOR encoding, including
-AllowedError=0. Quantizing lookup indices does not bound the resulting color
-error. Both public implementations reject this profile; use the lossless
-syntax or convert the source to RGB before selecting Near-Lossless.
+AllowedError=0, as required by DICOM PS3.5 Table 8.2.3-1. Quantizing lookup
+indices would not bound the resulting color error. Both public implementations
+reject this profile; use the lossless syntax or convert the source to RGB
+before selecting Near-Lossless.
 
 Matched default encodes use the reference's header layout: omit redundant
 default LSE presets through 12-bit precision and explicitly emit presets
@@ -131,6 +132,24 @@ For each compressed frame:
 5. Reconstruct sample values.
 6. Reapply output layout expected by fo-dicom pixel data.
 7. Add one raw frame to `newPixelData`.
+
+Valid YBR_FULL codestream components remain in the declared YBR_FULL domain;
+do not color-convert compressed bytes. YBR_FULL_422 is not a valid JPEG-LS
+photometric interpretation under DICOM PS3.5 8.2.3. Reject such encoded
+metadata with a managed exception before writing output. Three compressed
+components alone cannot distinguish RGB from YBR_FULL; do not guess a color
+domain to compensate for a reference encoder's incorrect tag. Native
+YBR_FULL_422 input may still be converted to RGB during encoding, with the
+compressed output correctly labeled RGB.
+
+Interleaved YBR_FULL in 16-bit containers is encoded without RGB conversion, preserving
+its component values, precision, and YBR_FULL label. The fo-dicom color
+converter used by the 8-bit normalization path does not process 16-bit samples.
+The DICOM codec adapter owns metadata updates for any conversion it performs:
+fo-dicom's transcoder clones the dataset and delegates pixel conversion to
+IDicomCodec; the JPEG-LS scan algorithm does not interpret DICOM color tags.
+Planar normalization accepts only 8-bit containers; 16-bit containers fail
+explicitly rather than entering a converter that reorders byte components.
 
 ## Interleave Modes
 
@@ -249,7 +268,7 @@ The current implementation is fully managed and lives in `fo-dicom.PureCodecs.Jp
 - The encoder emits one JPEG-LS codestream per DICOM frame with SOI, SOF55, LSE preset coding parameters, SOS, scan data, and EOI.
 - The scan codec implements regular mode, run mode, Golomb coding, context modeling, default or LSE-provided JPEG-LS thresholds and reset values, and near-lossless sample reconstruction.
 - The encoder emits non-interleaved monochrome scans, sample-interleaved RGB scans, or line-interleaved scans according to the DICOM component layout. The decoder also accepts standard non-interleaved color codestreams containing one SOS scan per component, snapshots the effective LSE preset for each scan, and places decoded samples according to component selectors and the target planar layout; this path is validated with `fo-dicom.Codecs`/CharLS.
-- Before encoding, planar RGB is normalized through fo-dicom's planar-to-interleaved converter, then `YBR_FULL` is independently normalized to RGB. Interleaved `YBR_FULL_422` is normalized to RGB; planar `YBR_FULL_422` is rejected explicitly. Compressed metadata is updated to interleaved RGB, including exact frame-length handling for odd-width `YBR_FULL_422` input. These paths are validated by decoding the Pure codestream with `fo-dicom.Codecs`/CharLS.
+- Before encoding, supported planar RGB is normalized through fo-dicom's planar-to-interleaved converter, then 8-bit `YBR_FULL` is independently normalized to RGB. Interleaved 8-bit `YBR_FULL_422` is normalized to RGB; planar `YBR_FULL_422` is rejected explicitly. Converted output is labeled interleaved RGB, including exact frame-length handling for odd-width `YBR_FULL_422` input. Interleaved `YBR_FULL` in 16-bit containers retains its original component domain and label. These paths are covered by public codec tests and original reference-generated component-stream fixtures.
 - Line interleave follows the CharLS state model: regular contexts and run interruption contexts are shared for the scan, while run index and left-edge line state are maintained per component.
 - Restart decoding resets regular/run contexts, run indices, and line-neighbor
   state at each interval; 2-, 3-, and 4-byte DRI values and RST7-to-RST0

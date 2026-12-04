@@ -1,0 +1,43 @@
+--- a/Codec/DicomJpegLsCodec.cs
++++ b/Codec/DicomJpegLsCodec.cs
+@@ -380,0 +381,10 @@
++                if (oldPixelData.PlanarConfiguration == PlanarConfiguration.Planar &&
++                    oldPixelData.PhotometricInterpretation == PhotometricInterpretation.YbrFull422)
++                    throw new DicomCodecException("Planar YBR_FULL_422 is not supported by JPEG-LS encoding.");
++
++                if (oldPixelData.SamplesPerPixel > 1)
++                    newPixelData.PlanarConfiguration = PlanarConfiguration.Interleaved;
++                if ((oldPixelData.PhotometricInterpretation == PhotometricInterpretation.YbrFull && oldPixelData.BitsAllocated == 8) ||
++                    oldPixelData.PhotometricInterpretation == PhotometricInterpretation.YbrFull422)
++                    newPixelData.PhotometricInterpretation = PhotometricInterpretation.Rgb;
++
+@@ -388,2 +398,2 @@
+-                            if (oldPixelData.SamplesPerPixel != 3 || oldPixelData.BitsStored > 8)
+-                                throw new DicomCodecException("Planar reconfiguration only implemented for SamplesPerPixel=3 && BitsStored <= 8");
++                            if (oldPixelData.SamplesPerPixel != 3 || oldPixelData.BitsAllocated != 8)
++                                throw new DicomCodecException("Planar reconfiguration only implemented for SamplesPerPixel=3 && BitsAllocated = 8");
+@@ -393 +403 @@
+-                        else if (oldPixelData.PhotometricInterpretation == PhotometricInterpretation.YbrFull)
++                        if (oldPixelData.PhotometricInterpretation == PhotometricInterpretation.YbrFull && oldPixelData.BitsAllocated == 8)
+@@ -530,0 +541,3 @@
++            if (oldPixelData.PhotometricInterpretation == PhotometricInterpretation.YbrFull422)
++                throw new DicomCodecException("YBR_FULL_422 is not a valid JPEG-LS Photometric Interpretation.");
++
+@@ -534,17 +546,0 @@
+-
+-                try
+-                {
+-                    //Converting photmetricinterpretation YbrFull or YbrFull422 to RGB
+-                    if (oldPixelData.PhotometricInterpretation == PhotometricInterpretation.YbrFull)
+-                    {
+-                        jpegData = PixelDataConverter.YbrFullToRgb(jpegData);
+-                    }
+-                    else if (oldPixelData.PhotometricInterpretation == PhotometricInterpretation.YbrFull422)
+-                    {
+-                        jpegData = PixelDataConverter.YbrFull422ToRgb(jpegData, oldPixelData.Width);
+-                    }
+-                }
+-                catch (Exception ex)
+-                {
+-                    throw new DicomCodecException($"Cannot convert JPEG-LS buffer data from PhotometricInterpretation = {oldPixelData.PhotometricInterpretation.ToString()} to RGB => {ex.Message} => {ex.StackTrace}");
+-                }
