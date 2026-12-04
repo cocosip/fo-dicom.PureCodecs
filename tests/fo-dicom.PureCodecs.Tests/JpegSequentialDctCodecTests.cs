@@ -38,7 +38,7 @@ public sealed class JpegSequentialDctCodecTests
     }
 
     [Fact]
-    public void Baseline_rgb_encoding_generates_image_specific_compact_huffman_tables()
+    public void Baseline_rgb_encoding_uses_standard_huffman_tables()
     {
         var uniform = new byte[16 * 16 * 3];
         var detailed = CreateRgbGradient(width: 16, height: 16);
@@ -49,9 +49,8 @@ public sealed class JpegSequentialDctCodecTests
 
         var uniformDhtSize = GetDhtPayloadSize(uniformJpeg);
         var detailedDhtSize = GetDhtPayloadSize(detailedJpeg);
-        Assert.True(uniformDhtSize < 544);
-        Assert.True(detailedDhtSize < 544);
-        Assert.NotEqual(uniformDhtSize, detailedDhtSize);
+        Assert.Equal(31, uniformDhtSize);
+        Assert.Equal(uniformDhtSize, detailedDhtSize);
     }
 
     [Theory]
@@ -84,12 +83,12 @@ public sealed class JpegSequentialDctCodecTests
         pure.Decode(compressed, pureDecoded, new FellowOakDicom.Imaging.Codec.DicomJpegParams { ConvertColorspaceToRGB = true });
         native.Decode(compressed, nativeDecoded, new FellowOakDicom.Imaging.NativeCodec.DicomJpegParams { ConvertColorSpaceToRGB = true });
 
-        AssertWithinTolerance(nativeDecoded.GetFrame(0).Data, pureDecoded.GetFrame(0).Data, tolerance: 2);
+        PixelDataAssertions.FramesMatchExactly(nativeDecoded, pureDecoded);
         Assert.InRange(pureDecoded.GetFrame(0).Data[2], 67, 75);
     }
 
     [Fact]
-    public void Baseline_ybr444_acceptance_stream_matches_reference_rgb_within_two_levels()
+    public void Baseline_ybr444_acceptance_stream_matches_reference_rgb_exactly()
     {
         var fixture = ExternalFixtureCatalog.Resolve().AcceptanceFixtures
             .Single(candidate => candidate.Name == "JPEG baseline YBR full acceptance sample");
@@ -102,7 +101,7 @@ public sealed class JpegSequentialDctCodecTests
         pure.Decode(compressed, pureRgb, new FellowOakDicom.Imaging.Codec.DicomJpegParams { ConvertColorspaceToRGB = true });
         native.Decode(compressed, nativeRgb, new FellowOakDicom.Imaging.NativeCodec.DicomJpegParams { ConvertColorSpaceToRGB = true });
 
-        AssertWithinTolerance(nativeRgb.GetFrame(0).Data, pureRgb.GetFrame(0).Data, tolerance: 2);
+        PixelDataAssertions.FramesMatchExactly(nativeRgb, pureRgb);
     }
 
     [Fact]

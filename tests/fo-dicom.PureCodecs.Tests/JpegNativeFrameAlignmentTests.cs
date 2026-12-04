@@ -15,6 +15,46 @@ namespace FellowOakDicom.PureCodecs.Tests;
 [Trait("Requires", "NativeReference")]
 public sealed class JpegNativeFrameAlignmentTests
 {
+    [Theory]
+    [InlineData("1.2.840.10008.1.2.4.50")]
+    [InlineData("1.2.840.10008.1.2.4.51")]
+    public void Original_rgb8_odd_encodes_exactly(string uid)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "TestSupport", "Fixtures", "Regression",
+            "JpegBaseline", "rgb8-odd.dcm");
+        var source = DicomPixelData.Create(DicomFile.Open(path, FileReadOption.ReadAll).Dataset);
+        var syntax = DicomTransferSyntax.Parse(uid);
+        var codecs = CreateCodecs(syntax);
+        var pure = CreateTargetPixelData(source, syntax);
+        var native = CreateTargetPixelData(source, syntax);
+        var pureParameters = (DicomJpegParams)codecs.Pure.GetDefaultParameters();
+        pureParameters.SampleFactor = DicomJpegSampleFactor.SF422;
+        codecs.Pure.Encode(source, pure, pureParameters);
+        codecs.Native.Encode(source, native, codecs.Native.GetDefaultParameters());
+        Assert.Equal(native.GetFrame(0).Data, pure.GetFrame(0).Data);
+    }
+
+    [Theory]
+    [InlineData("ref-jpeg422")]
+    [InlineData("ref-jpeg444")]
+    [InlineData("ref-jpeg-extended-12bit")]
+    public void Original_compressed_fixture_decodes_exactly(string name)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "TestSupport", "Fixtures", "Regression",
+            "JpegBaseline", name + ".dcm");
+        var compressed = DicomPixelData.Create(DicomFile.Open(path, FileReadOption.ReadAll).Dataset);
+        var codecs = CreateCodecs(compressed.Syntax);
+        var pure = CreateTargetPixelData(compressed, DicomTransferSyntax.ExplicitVRLittleEndian);
+        var native = CreateTargetPixelData(compressed, DicomTransferSyntax.ExplicitVRLittleEndian);
+        var pureParameters = (DicomJpegParams)codecs.Pure.GetDefaultParameters();
+        var nativeParameters = (FellowOakDicom.Imaging.NativeCodec.DicomJpegParams)codecs.Native.GetDefaultParameters();
+        pureParameters.ConvertColorspaceToRGB = true;
+        nativeParameters.ConvertColorSpaceToRGB = true;
+        codecs.Pure.Decode(compressed, pure, pureParameters);
+        codecs.Native.Decode(compressed, native, nativeParameters);
+        PixelDataAssertions.FramesMatchExactly(native, pure);
+    }
+
     [Fact]
     public void Process1_original_mono8_flat_interoperates_in_both_directions()
     {
@@ -35,11 +75,12 @@ public sealed class JpegNativeFrameAlignmentTests
             var nativeDecoded = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
             codecs.Pure.Decode(compressed, pureDecoded, codecs.Pure.GetDefaultParameters());
             codecs.Native.Decode(compressed, nativeDecoded, codecs.Native.GetDefaultParameters());
-            PixelDataAssertions.FramesMatchWithinTolerance(pureDecoded, nativeDecoded, tolerance: 2);
+            PixelDataAssertions.FramesMatchExactly(pureDecoded, nativeDecoded);
             PixelDataAssertions.FramesMatchWithinTolerance(source, pureDecoded, tolerance: 64);
             PixelDataAssertions.FramesMatchWithinTolerance(source, nativeDecoded, tolerance: 64);
             PixelDataAssertions.AssertRequiredCompressionTags(compressed.Dataset, syntax);
         }
+        Assert.Equal(nativeCompressed.GetFrame(0).Data, pureCompressed.GetFrame(0).Data);
     }
 
     [Theory]
@@ -155,13 +196,19 @@ public sealed class JpegNativeFrameAlignmentTests
             // Compare decoders on identical bytes; native RGB encoding uses chroma subsampling.
             var nativeRoundTrip = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
             codecs.Native.Decode(nativeCompressed, nativeRoundTrip, nativeParameters);
-            PixelDataAssertions.FramesMatchWithinTolerance(nativeRoundTrip, pureDecoded, tolerance: 2);
+            PixelDataAssertions.FramesMatchExactly(nativeRoundTrip, pureDecoded);
         }
         else
         {
             PixelDataAssertions.FramesMatchWithinTolerance(source, pureDecoded, tolerance);
         }
         PixelDataAssertions.FramesMatchWithinTolerance(source, nativeDecoded, tolerance);
+        var pureRoundTrip = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
+        var nativeRoundTripOfNative = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
+        codecs.Pure.Decode(pureCompressed, pureRoundTrip, codecs.Pure.GetDefaultParameters());
+        codecs.Native.Decode(nativeCompressed, nativeRoundTripOfNative, nativeParameters);
+        PixelDataAssertions.FramesMatchExactly(nativeDecoded, pureRoundTrip);
+        PixelDataAssertions.FramesMatchExactly(nativeRoundTripOfNative, pureDecoded);
     }
 
     private static DicomPixelData CreateTargetPixelData(DicomPixelData source, DicomTransferSyntax transferSyntax)

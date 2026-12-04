@@ -274,6 +274,16 @@ JPEG is complete when:
 Implemented behavior:
 
 - JPEG Process 1 and Process 2/4 use a managed sequential DCT path with marker parsing, DQT, DHT, SOF0/SOF1, SOS, Huffman entropy coding, quantization, zigzag, forward DCT, and inverse DCT.
+- Sequential IDCT uses the transpose of this implementation's Q13 integer
+  forward operator before pass rounding. Independently rounded cosine weights
+  differ at integer boundaries and must not replace those weights. Scalar,
+  128-bit and 256-bit paths share the same weights and pass rounding.
+- 8-bit sequential encoders use the standard T.81 Annex K Huffman tables;
+  12-bit sequential encoding retains optimized tables. Horizontal chroma
+  downsampling alternates tie bias, and wholly padded MCU blocks repeat the
+  preceding DC coefficient with zero AC terms.
+- YBR-to-RGB conversion uses Q16 coefficients and arithmetic half-up rounding
+  in both scalar lookup tables and SIMD output paths.
 - The DCT path supports 8-bit monochrome and three-component data, plus 12-bit
   monochrome and RGB SF444 data in interleaved or planar 16-bit DICOM sample
   containers for Process 2/4. Decode handles standard Efferent JPEG baseline
@@ -303,6 +313,6 @@ Known limitations:
 - Native bidirectional interoperability is exercised by the non-HTJ2K worker
   matrix for Process 1, Process 2/4, Process 14, and Process 14 SV1, with exact
   decoded output for lossless syntaxes and source-error checks for lossy syntaxes.
-  Exact same-stream and encoded-byte alignment remains required for every syntax;
-  current unresolved differences are listed in the
+  All 16 selected JPEG benchmark profiles pass exact encoded-byte and same-stream
+  Pixel Data comparison. Performance status and remaining coverage are recorded in the
   [verification baseline](../development/verification-baseline.md#current-results).

@@ -280,6 +280,30 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             data[offset + stride * 7] = Descale(output7, ConstBits + pass1Bits);
         }
 
+        internal static double[] CreateInverseWeights()
+        {
+            // Transpose the integer forward operator before either pass is rounded.
+            var weights = new double[64];
+            for (var coordinate = 0; coordinate < 8; coordinate++)
+            {
+                Calculate(coordinate == 0 ? 1 : 0, coordinate == 1 ? 1 : 0,
+                    coordinate == 2 ? 1 : 0, coordinate == 3 ? 1 : 0,
+                    coordinate == 4 ? 1 : 0, coordinate == 5 ? 1 : 0,
+                    coordinate == 6 ? 1 : 0, coordinate == 7 ? 1 : 0,
+                    out var c0, out var c1, out var c2, out var c3,
+                    out var c4, out var c5, out var c6, out var c7);
+                weights[coordinate] = c0 * (1 << ConstBits);
+                weights[8 + coordinate] = c1;
+                weights[16 + coordinate] = c2;
+                weights[24 + coordinate] = c3;
+                weights[32 + coordinate] = c4 * (1 << ConstBits);
+                weights[40 + coordinate] = c5;
+                weights[48 + coordinate] = c6;
+                weights[56 + coordinate] = c7;
+            }
+            return weights;
+        }
+
         private static void Calculate(
             long input0, long input1, long input2, long input3,
             long input4, long input5, long input6, long input7,

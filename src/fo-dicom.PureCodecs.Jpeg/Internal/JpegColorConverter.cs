@@ -19,8 +19,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
         private const int ColorHalf = 1 << (ColorScaleBits - 1);
         private static readonly long[] RedGreenDifferences = CreateRgbDifferences(red: true);
         private static readonly long[] BlueGreenDifferences = CreateRgbDifferences(red: false);
-        private static readonly byte[] RedSamples = CreateColorSamples(1.402);
-        private static readonly byte[] BlueSamples = CreateColorSamples(1.772);
+        private const int CrToRed = 91881;
+        private const int CbToBlue = 116130;
+        private const int CbToGreen = -22554;
+        private const int CrToGreen = -46802;
+        private static readonly byte[] RedSamples = CreateColorSamples(CrToRed);
+        private static readonly byte[] BlueSamples = CreateColorSamples(CbToBlue);
         private static readonly byte[] GreenSamples;
         private static readonly ushort[] GreenOffsets;
 
@@ -38,18 +42,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             {
                 for (var cr = 0; cr < 256; cr++)
                 {
-                    var delta = -0.344136 * (cb - 128) - 0.714136 * (cr - 128);
-                    var offset = 256 + (int)Math.Floor(delta + 0.5);
-                    if (Math.Abs(delta + 0.5 - Math.Round(delta + 0.5)) < 1e-10)
-                    {
-                        // Evaluate half-integer boundaries in the original floating-point operation order.
-                        offset = samples.Count;
-                        for (var y = 0; y < 256; y++)
-                        {
-                            samples.Add(Clamp(y - 0.344136 * (cb - 128) - 0.714136 * (cr - 128)));
-                        }
-                    }
-
+                    var offset = 256 + ((CbToGreen * (cb - 128) + CrToGreen * (cr - 128) + ColorHalf) >> ColorScaleBits);
                     GreenOffsets[(cb << 8) | cr] = (ushort)offset;
                 }
             }
@@ -159,9 +152,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 var y = ybr[index];
                 var cb = ybr[index + 1] - center;
                 var cr = ybr[index + 2] - center;
-                rgb[index] = ClampHighPrecision(y + 1.402 * cr, samplePrecision);
-                rgb[index + 1] = ClampHighPrecision(y - 0.344136 * cb - 0.714136 * cr, samplePrecision);
-                rgb[index + 2] = ClampHighPrecision(y + 1.772 * cb, samplePrecision);
+                rgb[index] = ClampHighPrecision(y + ((CrToRed * cr + ColorHalf) >> ColorScaleBits), samplePrecision);
+                rgb[index + 1] = ClampHighPrecision(y + ((CbToGreen * cb + CrToGreen * cr + ColorHalf) >> ColorScaleBits), samplePrecision);
+                rgb[index + 2] = ClampHighPrecision(y + ((CbToBlue * cb + ColorHalf) >> ColorScaleBits), samplePrecision);
             }
 
             return rgb;
@@ -319,34 +312,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
         internal static ulong PackRgbPair(int firstY, int firstChroma, int secondY, int secondChroma) =>
             PackRgb(firstY, firstChroma) | ((ulong)PackRgb(secondY, secondChroma) << 24);
 
-        private static byte[] CreateColorSamples(double scale)
+        private static byte[] CreateColorSamples(int scale)
         {
             var samples = new byte[256 * 256];
             for (var y = 0; y < 256; y++)
             {
                 for (var chroma = 0; chroma < 256; chroma++)
                 {
-                    samples[(y << 8) | chroma] = Clamp(y + scale * (chroma - 128));
+                    samples[(y << 8) | chroma] = (byte)Math.Max(0, Math.Min(255,
+                        y + ((scale * (chroma - 128) + ColorHalf) >> ColorScaleBits)));
                 }
             }
 
             return samples;
-        }
-
-        private static byte Clamp(double value)
-        {
-            var rounded = (int)Math.Round(value, MidpointRounding.AwayFromZero);
-            if (rounded < 0)
-            {
-                return 0;
-            }
-
-            if (rounded > 255)
-            {
-                return 255;
-            }
-
-            return (byte)rounded;
         }
 
         private static void ValidateHighPrecisionColorFrame(ushort[] frame, int samplePrecision, string colorSpace)
@@ -365,12 +343,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             {
                 throw JpegMarkerReader.CreateException($"JPEG {colorSpace} frame length must be divisible by 3.");
             }
-        }
-
-        private static ushort ClampHighPrecision(double value, int samplePrecision)
-        {
-            var rounded = (int)Math.Round(value, MidpointRounding.AwayFromZero);
-            return ClampHighPrecision(rounded, samplePrecision);
         }
 
         private static ushort ClampHighPrecision(int value, int samplePrecision)

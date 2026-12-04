@@ -28,6 +28,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="../../benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/ref-jpeg*.dcm;../../benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/rgb8-odd.dcm"
+             Link="TestSupport/Fixtures/Regression/JpegBaseline/%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/mono8-flat.dcm"
              Link="TestSupport/Fixtures/Regression/JpegBaseline/mono8-flat.dcm"
              CopyToOutputDirectory="PreserveNewest" />

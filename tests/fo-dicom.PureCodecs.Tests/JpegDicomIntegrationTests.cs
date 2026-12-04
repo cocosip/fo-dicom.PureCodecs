@@ -98,7 +98,7 @@ public sealed class JpegDicomIntegrationTests
         var nativeDecodedPureOutput = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
         pureCodec.Decode(pureSmoothed, pureDecodedPureOutput, pureCodec.GetDefaultParameters());
         nativeCodec.Decode(pureSmoothed, nativeDecodedPureOutput, nativeCodec.GetDefaultParameters());
-        PixelDataAssertions.FramesMatchWithinTolerance(pureDecodedPureOutput, nativeDecodedPureOutput, tolerance: 2);
+        PixelDataAssertions.FramesMatchExactly(pureDecodedPureOutput, nativeDecodedPureOutput);
 
         var nativeCompressed = CreateTargetPixelData(source, DicomTransferSyntax.JPEGProcess2_4);
         nativeCodec.Encode(source, nativeCompressed, new NativeJpegCodecParams { SmoothingFactor = 50 });
@@ -106,11 +106,11 @@ public sealed class JpegDicomIntegrationTests
         var nativeDecodedNativeOutput = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
         pureCodec.Decode(nativeCompressed, pureDecodedNativeOutput, pureCodec.GetDefaultParameters());
         nativeCodec.Decode(nativeCompressed, nativeDecodedNativeOutput, nativeCodec.GetDefaultParameters());
-        PixelDataAssertions.FramesMatchWithinTolerance(nativeDecodedNativeOutput, pureDecodedNativeOutput, tolerance: 2);
+        PixelDataAssertions.FramesMatchExactly(nativeDecodedNativeOutput, pureDecodedNativeOutput);
     }
 
     [Fact]
-    public void Process2_4_preserves_legacy_missing_eoi_smoothing_fixture_decode()
+    public void Process2_4_legacy_missing_eoi_fixture_matches_complete_stream_decode()
     {
         var source = CreateMonochromeEdgePattern(rows: 16, columns: 16);
         var pureCodec = new DicomJpegProcess2_4Codec();
@@ -119,8 +119,12 @@ public sealed class JpegDicomIntegrationTests
         var nativeSmoothed = CreateCompressedPixelData(source, DicomTransferSyntax.JPEGProcess2_4, nativeSmoothedFrame);
         var pureDecodedNativeOutput = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
         pureCodec.Decode(nativeSmoothed, pureDecodedNativeOutput, pureCodec.GetDefaultParameters());
-        Assert.Equal("F9B76C93781EF9A3B057444C2E6D928ED6EE323B8BA99F692714A6B2522E852C",
-            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(ToArray(pureDecodedNativeOutput.GetFrame(0)))));
+        var completeDecoded = CreateTargetPixelData(source, DicomTransferSyntax.ExplicitVRLittleEndian);
+        // This malformed legacy stream exercises tolerant parsing independently of integer DCT rounding.
+        var complete = CreateCompressedPixelData(source, DicomTransferSyntax.JPEGProcess2_4,
+            nativeSmoothedFrame.Concat(new byte[] { 0xFF, 0xD9 }).ToArray());
+        pureCodec.Decode(complete, completeDecoded, pureCodec.GetDefaultParameters());
+        PixelDataAssertions.FramesMatchExactly(completeDecoded, pureDecodedNativeOutput);
     }
 
     [Fact]
@@ -156,14 +160,14 @@ public sealed class JpegDicomIntegrationTests
             var y = pixels[index];
             var cb = pixels[index + 1] - 128;
             var cr = pixels[index + 2] - 128;
-            expected[index] = Clamp(y + 1.402 * cr);
-            expected[index + 1] = Clamp(y - 0.344136 * cb - 0.714136 * cr);
-            expected[index + 2] = Clamp(y + 1.772 * cb);
+            expected[index] = Clamp(y + ((91881 * cr + 32768) >> 16));
+            expected[index + 1] = Clamp(y + ((-22554 * cb - 46802 * cr + 32768) >> 16));
+            expected[index + 2] = Clamp(y + ((116130 * cb + 32768) >> 16));
         }
 
         Assert.Equal(expected, JpegColorConverter.YbrFullToRgb(pixels));
 
-        static byte Clamp(double value) => (byte)Math.Clamp(Math.Round(value, MidpointRounding.AwayFromZero), 0, 255);
+        static byte Clamp(int value) => (byte)Math.Clamp(value, 0, 255);
     }
 
     [Fact]
@@ -284,8 +288,8 @@ public sealed class JpegDicomIntegrationTests
         nativeCodec.Decode(nativeCompressed, nativeDecoded, nativeParameters);
         nativeCodec.Decode(compressed, nativeDecodedPureOutput, nativeParameters);
         codec.Decode(nativeCompressed, pureDecodedNativeOutput, codec.GetDefaultParameters());
-        PixelDataAssertions.FramesMatchWithinTolerance(nativeDecoded, pureDecodedNativeOutput, tolerance: 2);
-        PixelDataAssertions.FramesMatchWithinTolerance(decoded, nativeDecodedPureOutput, tolerance: 2);
+        PixelDataAssertions.FramesMatchExactly(nativeDecoded, pureDecodedNativeOutput);
+        PixelDataAssertions.FramesMatchExactly(decoded, nativeDecodedPureOutput);
 
         var nativeDifference = PixelDataAssertions.MaxSampleDifference(source, nativeDecoded);
         var pureDifference = PixelDataAssertions.MaxSampleDifference(source, decoded);

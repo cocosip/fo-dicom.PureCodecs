@@ -431,8 +431,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 
         private static void InverseColumns(int[] data, int horizontalFrequencies, bool full, in FixedPointRounding rounding)
         {
-            // Rounded cos(k*pi/16) * sqrt(2) in the same Q13 scale as the row transform.
-            const int c1 = 11363, c2 = 10703, c3 = 9633, c5 = 6436, c6 = 4433, c7 = 2260;
             ref var block = ref MemoryMarshal.GetReference(data.AsSpan(0, 64));
             for (var x = 0; x < horizontalFrequencies; x += Vector<int>.Count)
             {
@@ -441,34 +439,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 var v1 = LoadColumn(ref column, 1);
                 var v2 = LoadColumn(ref column, 2);
                 var v3 = LoadColumn(ref column, 3);
-                var outer = dc;
-                var inner = dc;
-                var even0 = v2 * c2;
-                var even1 = v2 * c6;
-                var odd0 = v1 * c1 + v3 * c3;
-                var odd1 = v1 * c3 - v3 * c7;
-                var odd2 = v1 * c5 - v3 * c1;
-                var odd3 = v1 * c7 - v3 * c5;
-                if (full)
+                var v4 = full ? LoadColumn(ref column, 4) : Vector<int>.Zero;
+                var v5 = full ? LoadColumn(ref column, 5) : Vector<int>.Zero;
+                var v6 = full ? LoadColumn(ref column, 6) : Vector<int>.Zero;
+                var v7 = full ? LoadColumn(ref column, 7) : Vector<int>.Zero;
+                for (var y = 0; y < 4; y++)
                 {
-                    var v4 = LoadColumn(ref column, 4) * SequentialWeightScale;
-                    var v5 = LoadColumn(ref column, 5);
-                    var v6 = LoadColumn(ref column, 6);
-                    var v7 = LoadColumn(ref column, 7);
-                    outer += v4;
-                    inner -= v4;
-                    even0 += v6 * c6;
-                    even1 -= v6 * c2;
-                    odd0 += v5 * c5 + v7 * c7;
-                    odd1 -= v5 * c1 + v7 * c5;
-                    odd2 += v5 * c7 + v7 * c3;
-                    odd3 += v5 * c3 - v7 * c1;
+                    var even = dc + v2 * Weight(2, y);
+                    var odd = v1 * Weight(1, y) + v3 * Weight(3, y);
+                    if (full)
+                    {
+                        even += v4 * Weight(4, y) + v6 * Weight(6, y);
+                        odd += v5 * Weight(5, y) + v7 * Weight(7, y);
+                    }
+                    StoreColumnPair(ref column, y, even, odd, in rounding);
                 }
-
-                StoreColumnPair(ref column, 0, outer + even0, odd0, in rounding);
-                StoreColumnPair(ref column, 1, inner + even1, odd1, in rounding);
-                StoreColumnPair(ref column, 2, inner - even1, odd2, in rounding);
-                StoreColumnPair(ref column, 3, outer - even0, odd3, in rounding);
             }
         }
 
@@ -556,14 +541,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 
         private static double[] CreateSequentialWeights()
         {
-            var weights = new double[InverseWeights.Length];
-            var scale = Math.Sqrt(2) * SequentialWeightScale;
-            for (var index = 0; index < weights.Length; index++)
-            {
-                weights[index] = Math.Round(InverseWeights[index] * scale);
-            }
-
-            return weights;
+            return JpegNativeIntegerDct.CreateInverseWeights();
         }
 
         private static Vector<double>[] CreateSequentialWeightVectors()

@@ -331,8 +331,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             long entropyBits = 0;
             for (var table = 0; table < tableCount; table++)
             {
-                dcTables[table] = JpegHuffmanTable.CreateOptimal(dcFrequencies[table]);
-                acTables[table] = JpegHuffmanTable.CreateOptimal(acFrequencies[table]);
+                dcTables[table] = samplePrecision != 8 ? JpegHuffmanTable.CreateOptimal(dcFrequencies[table])
+                    : table == 0 ? JpegStandardHuffmanTables.DcLuminance : JpegStandardHuffmanTables.DcChrominance;
+                acTables[table] = samplePrecision != 8 ? JpegHuffmanTable.CreateOptimal(acFrequencies[table])
+                    : table == 0 ? JpegStandardHuffmanTables.AcLuminance : JpegStandardHuffmanTables.AcChrominance;
                 entropyBits += dcTables[table].CountSequentialBits(dcFrequencies[table], ac: false);
                 entropyBits += acTables[table].CountSequentialBits(acFrequencies[table], ac: true);
             }
@@ -443,6 +445,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                                 length = quantization.QuantizeNativeToZigZag(dctWorkspace, zigzag);
                             }
 
+                            // A wholly padded MCU block repeats the preceding DC without AC terms.
+                            if (sourceX >= width)
+                            {
+                                zigzag[0] = previousDc[component];
+                                length = 1;
+                                naturalOrder = false;
+                            }
                             var values = naturalOrder ? dctScratch : zigzag;
                             var difference = values[0] - previousDc[component];
                             previousDc[component] = values[0];
@@ -678,31 +687,20 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void WriteRgbVector(Vector<int> luminance, Vector<float> blue, Vector<float> red, byte[] output, int offset)
         {
-            var cb = blue - new Vector<float>(128f);
-            var cr = red - new Vector<float>(128f);
+            var cb = Vector.ConvertToInt32(blue) - new Vector<int>(128);
+            var cr = Vector.ConvertToInt32(red) - new Vector<int>(128);
             Vector<int> rgb;
-            if (Vector.EqualsAll(Vector.AsVectorInt32(cb) | Vector.AsVectorInt32(cr), Vector<int>.Zero))
+            if (Vector.EqualsAll(cb | cr, Vector<int>.Zero))
             {
                 rgb = luminance * new Vector<int>(0x010101);
             }
             else
             {
-                var ties = Vector.Equals(Vector.Abs(cb), new Vector<float>(50f)) & Vector.Equals(cb, -cr);
-                if (!Vector.EqualsAll(ties, Vector<int>.Zero))
-                {
-                    for (var lane = 0; lane < Vector<int>.Count; lane++)
-                    {
-                        JpegColorConverter.WriteRgb(luminance[lane], ((int)blue[lane] << 8) | (int)red[lane], output, offset + lane * 3);
-                    }
-                    return;
-                }
-
-                // At 1.5 * 2^23 the single-precision ULP is one. The mantissa holds the rounded
-                // signed chroma offset. Blue has exact half steps at +/-125, rounded upward.
-                var y = luminance - new Vector<int>(0x4B400000);
-                var r = AddChroma(y, new Vector<float>(1.402f) * cr);
-                var g = AddChroma(y, new Vector<float>(-0.344136f) * cb - new Vector<float>(0.714136f) * cr);
-                var b = AddChroma(y, new Vector<float>(1.772f) * cb + new Vector<float>(1f / 65536));
+                var rounding = new JpegDct.FixedPointRounding(16);
+                var maximum = new Vector<int>(255);
+                var r = Vector.Min(Vector.Max(luminance + rounding.Apply(cr * new Vector<int>(91881)), Vector<int>.Zero), maximum);
+                var g = Vector.Min(Vector.Max(luminance + rounding.Apply(cb * new Vector<int>(-22554) + cr * new Vector<int>(-46802)), Vector<int>.Zero), maximum);
+                var b = Vector.Min(Vector.Max(luminance + rounding.Apply(cb * new Vector<int>(116130)), Vector<int>.Zero), maximum);
                 rgb = r | (g * new Vector<int>(256)) | (b * new Vector<int>(65536));
             }
 
@@ -713,11 +711,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 WriteFourRgb(pairs[2], pairs[3], output.AsSpan(offset + 12, 12));
             }
         }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static Vector<int> AddChroma(Vector<int> biasedLuma, Vector<float> delta) =>
-            Vector.Min(Vector.Max(biasedLuma + Vector.AsVectorInt32(delta + new Vector<float>(12582912f)),
-                Vector<int>.Zero), new Vector<int>(255));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void WriteFourRgb(ulong first, ulong second, Span<byte> output)
@@ -1253,7 +1246,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int AverageChroma(ref byte row, int offset) =>
-            ((Unsafe.Add(ref row, offset) + Unsafe.Add(ref row, offset + 3) + 1) >> 1) - 128;
+            ((Unsafe.Add(ref row, offset) + Unsafe.Add(ref row, offset + 3) + ((offset / 6) & 1)) >> 1) - 128;
 
         private static void ReadSampleBlock<T>(T[] samples, int width, int height, int componentCount, int component, int blockX, int blockY,
             int samplePrecision, int[] block) where T : struct
@@ -1348,7 +1341,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                     {
                         var first = ReadSample(ref Unsafe.Add(ref input, source));
                         var second = ReadSample(ref Unsafe.Add(ref input, source + componentCount));
-                        block[target + x] = ((first + second + 1) >> 1) - levelShift;
+                        block[target + x] = ((first + second + (x & 1)) >> 1) - levelShift;
                     }
                 }
 
@@ -1365,7 +1358,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                     var nextSourceX = Math.Min(sourceX + 1, width - 1);
                     var first = ReadSample(ref samples[sourceRow + sourceX * componentCount]);
                     var second = ReadSample(ref samples[sourceRow + nextSourceX * componentCount]);
-                    block[targetRow + x] = ((first + second + 1) / 2) - levelShift;
+                    block[targetRow + x] = ((first + second + (x & 1)) / 2) - levelShift;
                 }
             }
 

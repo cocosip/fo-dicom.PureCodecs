@@ -28,44 +28,50 @@ Lossy reconstruction error relative to the original source is a separate check.
 
 ### Full Benchmark Run
 
-Measured on 2026-12-04 at production revision `db4786a`, Windows x64 / .NET 10,
-using the unchanged 24-file corpus and all 59 selected dataset/syntax profiles.
-A subsequent full verification with the corrected benchmark enforces exact
-encoded frame bytes and exact same-stream decoded Pixel Data for every syntax.
-Both public `DicomTranscoder` workers ran serially on logical CPU 20 (mask
-`0x100000`), High Performance power plan, tiered compilation disabled, three
-independent rounds and 63 operations per batch, reversing starting order.
-Times below are milliseconds per dataset/API operation, including all its frames.
-Encoding uses the operation-weighted mean; decoding uses the median of per-round times.
-No codec implementation changed during this run. Build/tests did not overlap timings.
-The initial run stopped during JPEG 2000 lossy round 3 with an observed
-OutOfMemoryException / stack-overflow message. That partial timing round is retained
-but excluded; a fresh round replaces it at `j2k_lossy-3-replacement`. HTJ2K rounds
-are retained separately in `artifacts/codec-comparison/full-current-htj2k/`.
+Verified on 2026-12-04, Windows x64 / .NET 10, using the unchanged 24-file
+corpus and all 59 selected dataset/syntax profiles. Current strict results
+include the JPEG repair on top of `723dd08`.
 
-**Strict binary qualification: 37/59 profiles passed; 22 failed.**
-**Strict same-stream byte equality with matching layouts: 42/59 profiles passed; 17 did not.**
-JPEG Baseline and Extended same-stream differences are unresolved alignment issues
-under the requested exact-byte criterion, even where the previous runner tolerance passed.
+JPEG timings were refreshed after the repair: three independent process rounds,
+63 operations per batch. Two noisy decode profiles received three additional
+reverse-start rounds at 252 operations per batch. The affected rows below include
+all six valid rounds: operation-weighted encode means and medians of per-round
+decode times. No slow round was discarded. Other families retain the preceding
+`db4786a` diagnostic timing series; their codec code did not change in this repair.
+Both public `DicomTranscoder` workers ran serially on logical CPU 20 (mask
+`0x100000`), High Performance power plan, tiered compilation disabled, alternating
+sides and reversing starting order. Build/tests did not overlap timings. Times
+are milliseconds per dataset/API operation, including all its frames.
+The preceding JPEG 2000 lossy series retains an interrupted round and a completed
+replacement at `j2k_lossy-3-replacement`; only the replacement contributes timings.
+HTJ2K timing evidence is in `artifacts/codec-comparison/full-current-htj2k/`.
+
+**Strict binary qualification: 46/59 profiles passed; 13 failed.**
+JPEG Baseline, Extended, Process 14 and SV1 now pass **16/16** profiles:
+**13/13** encoded frames and **31/31** same-stream decoded frames match exactly.
+The repair aligns integer IDCT weights, fixed-point scalar/SIMD color conversion,
+8-bit standard Huffman tables, chroma downsampling ties and padded MCU blocks.
+The complete strict matrix was rerun after these changes on top of `723dd08`;
+see `artifacts/codec-comparison/jpeg-repair-after-full/`. No output was rewritten.
 A strictly qualified profile includes both encoders, both decoders on each original output,
 source checks and layout checks; a supplied compressed fixture covers both decoders only.
 For failed profiles, already available comparisons remain visible and their timings are withheld.
 No frame, color label or failed output was rewritten for qualification.
 
-**Performance screening: 108 operation rows; 73 `ok`, 30 `slow`, 5 `retest`.**
-These timings were collected before the binary-gate correction; rows failing
-the corrected strict qualification are diagnostic only and cannot establish acceptance.
-These are initial three-round screening classifications. `slow` is above budget;
-`retest` is near the limit or has paired batches on both sides of it. No formal
-acceptance is claimed before the required reverse-order retests or while correctness fails.
+**Performance screening: 104 operation rows; 69 `ok`, 30 `slow`, 5 `retest`.**
+Rows failing strict binary qualification are diagnostic only and cannot establish
+acceptance. JPEG has 28 `ok` operations and two inconclusive decode timings:
+`jpeg_baseline / mono8-flat` and `jpeg_process2_4 / rgb8-odd`. Their combined ratios
+are below 1.20x, but both retest series contain a round above 1.20x. No temporary
+limit was applied, and JPEG formal performance acceptance remains open.
 
 | Syntax | Strict pass / total | Encoded frames exact / compared | Same-stream decoded frames exact / compared | Maximum encode ratio | Maximum decode ratio | Timing ok / slow / retest |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `rle` | 5 / 5 | 4 / 4 | 9 / 9 | 0.856x | 0.601x | 9 / 0 / 0 |
-| `jpeg_baseline` | 0 / 5 | 0 / 3 | 0 / 8 | 1.043x | 0.997x | 9 / 0 / 2 |
-| `jpeg_process2_4` | 0 / 4 | 2 / 4 | 0 / 9 | 1.080x | 1.085x | 9 / 0 / 0 |
-| `jpeg_lossless_14` | 3 / 3 | 2 / 2 | 5 / 5 | 0.733x | 0.998x | 6 / 0 / 0 |
-| `jpeg_lossless_sv1` | 4 / 4 | 4 / 4 | 9 / 9 | 0.911x | 1.001x | 8 / 0 / 0 |
+| `jpeg_baseline` | 5 / 5 | 3 / 3 | 8 / 8 | 0.997x | 1.110x | 8 / 0 / 1 |
+| `jpeg_process2_4` | 4 / 4 | 4 / 4 | 9 / 9 | 1.119x | 1.137x | 6 / 0 / 1 |
+| `jpeg_lossless_14` | 3 / 3 | 2 / 2 | 5 / 5 | 0.721x | 0.963x | 6 / 0 / 0 |
+| `jpeg_lossless_sv1` | 4 / 4 | 4 / 4 | 9 / 9 | 0.903x | 0.977x | 8 / 0 / 0 |
 | `jpegls_lossless` | 11 / 12 | 12 / 12 | 24 / 24 | 1.219x | 1.312x | 17 / 3 / 1 |
 | `jpegls_near_lossless` | 10 / 11 | 11 / 11 | 22 / 22 | 1.022x | 1.391x | 15 / 2 / 2 |
 | `j2k_lossless` | 1 / 4 | 0 / 3 | 7 / 7 | 2.436x | 2.699x | 0 / 10 / 0 |
@@ -96,15 +102,15 @@ enforced by the runner using the [fixed profile limits](codec-performance-valida
 | `rle` | `palette8` | 1/1 | 1/1, d=0 | 1/1, d=0 | pass |
 | `rle` | `ref-rle` | - | - | 1/1, d=0 | pass |
 | `rle` | `rgb8-odd` | 1/1 | 1/1, d=0 | 1/1, d=0 | pass |
-| `jpeg_baseline` | `mono8-flat` | 0/1 | 0/1, d=1 | 0/1, d=1 | **FAIL** |
-| `jpeg_baseline` | `ref-jpeg422` | - | - | 0/1, d=2 | **FAIL** |
-| `jpeg_baseline` | `ref-jpeg444` | - | - | 0/1, d=2 | **FAIL** |
-| `jpeg_baseline` | `rgb8-odd` | 0/1 | 0/1, d=2 | 0/1, d=2 | **FAIL** |
-| `jpeg_baseline` | `ybr422` | 0/1 | 0/1, d=1 | 0/1, d=1 | **FAIL** |
-| `jpeg_process2_4` | `mono12-smooth` | 2/2 | 0/2, d=1 | 0/2, d=1 | **FAIL** |
-| `jpeg_process2_4` | `mono8-flat` | 0/1 | 0/1, d=1 | 0/1, d=1 | **FAIL** |
-| `jpeg_process2_4` | `ref-jpeg-extended-12bit` | - | - | 0/1, d=1 | **FAIL** |
-| `jpeg_process2_4` | `rgb8-odd` | 0/1 | 0/1, d=2 | 0/1, d=2 | **FAIL** |
+| `jpeg_baseline` | `mono8-flat` | 1/1 | 1/1, d=0 | 1/1, d=0 | pass |
+| `jpeg_baseline` | `ref-jpeg422` | - | - | 1/1, d=0 | pass |
+| `jpeg_baseline` | `ref-jpeg444` | - | - | 1/1, d=0 | pass |
+| `jpeg_baseline` | `rgb8-odd` | 1/1 | 1/1, d=0 | 1/1, d=0 | pass |
+| `jpeg_baseline` | `ybr422` | 1/1 | 1/1, d=0 | 1/1, d=0 | pass |
+| `jpeg_process2_4` | `mono12-smooth` | 2/2 | 2/2, d=0 | 2/2, d=0 | pass |
+| `jpeg_process2_4` | `mono8-flat` | 1/1 | 1/1, d=0 | 1/1, d=0 | pass |
+| `jpeg_process2_4` | `ref-jpeg-extended-12bit` | - | - | 1/1, d=0 | pass |
+| `jpeg_process2_4` | `rgb8-odd` | 1/1 | 1/1, d=0 | 1/1, d=0 | pass |
 | `jpeg_lossless_14` | `mono16-signed` | 1/1 | 1/1, d=0 | 1/1, d=0 | pass |
 | `jpeg_lossless_14` | `ref-jpeg-lossless-p14` | - | - | 1/1, d=0 | pass |
 | `jpeg_lossless_14` | `rgb8-odd` | 1/1 | 1/1, d=0 | 1/1, d=0 | pass |
@@ -153,31 +159,6 @@ enforced by the runner using the [fixed profile limits](codec-performance-valida
 
 ### Failed Profiles
 
-- **`jpeg_baseline` / `mono8-flat`**:
-  Encoders produced different original frame bytes.;
-  Same-stream maximum decoded sample difference 1 exceeds 0 (40 samples changed).;
-- **`jpeg_baseline` / `ref-jpeg422`**:
-  Same-stream maximum decoded sample difference 2 exceeds 0 (669 samples changed).;
-- **`jpeg_baseline` / `ref-jpeg444`**:
-  Same-stream maximum decoded sample difference 2 exceeds 0 (670 samples changed).;
-- **`jpeg_baseline` / `rgb8-odd`**:
-  Encoders produced different original frame bytes.;
-  Same-stream maximum decoded sample difference 2 exceeds 0 (192 samples changed).;
-  Same-stream maximum decoded sample difference 2 exceeds 0 (220 samples changed).;
-- **`jpeg_baseline` / `ybr422`**:
-  Encoders produced different original frame bytes.;
-  Same-stream maximum decoded sample difference 1 exceeds 0 (273 samples changed).;
-- **`jpeg_process2_4` / `mono12-smooth`**:
-  Same-stream maximum decoded sample difference 1 exceeds 0 (69 samples changed).;
-- **`jpeg_process2_4` / `mono8-flat`**:
-  Encoders produced different original frame bytes.;
-  Same-stream maximum decoded sample difference 1 exceeds 0 (40 samples changed).;
-- **`jpeg_process2_4` / `ref-jpeg-extended-12bit`**:
-  Same-stream maximum decoded sample difference 1 exceeds 0 (48 samples changed).;
-- **`jpeg_process2_4` / `rgb8-odd`**:
-  Encoders produced different original frame bytes.;
-  Same-stream maximum decoded sample difference 2 exceeds 0 (192 samples changed).;
-  Same-stream maximum decoded sample difference 2 exceeds 0 (220 samples changed).;
 - **`jpegls_lossless` / `ybr422`**:
   pure decode-reference-stream: DicomCodecException: YBR_FULL_422 is not a valid JPEG-LS Photometric Interpretation. The color domain cannot be inferred from the compressed components.;
 - **`jpegls_near_lossless` / `ybr422`**:
@@ -249,40 +230,36 @@ layouts are identical; correctness still executes both original DICOM streams.
 | `rle` | `ref-rle` | decode-fixture | 2.6669 | 7.2277 | 0.369x | ok |
 | `rle` | `rgb8-odd` | decode-pure-stream | 0.8427 | 1.4025 | 0.601x | ok |
 | `rle` | `rgb8-odd` | encode | 2.2900 | 3.6403 | 0.629x | ok |
-| `jpeg_baseline` | `mono8-flat` | decode-pure-stream | 1.2466 | 1.2835 | 0.971x | retest |
-| `jpeg_baseline` | `mono8-flat` | decode-reference-stream | 1.3013 | 1.3050 | 0.997x | retest |
-| `jpeg_baseline` | `mono8-flat` | encode | 2.0885 | 2.4214 | 0.863x | ok |
-| `jpeg_baseline` | `ref-jpeg422` | decode-fixture | 10.2804 | 12.1233 | 0.848x | ok |
-| `jpeg_baseline` | `ref-jpeg444` | decode-fixture | 10.4629 | 12.0595 | 0.868x | ok |
-| `jpeg_baseline` | `rgb8-odd` | decode-pure-stream | 1.2154 | 1.3295 | 0.914x | ok |
-| `jpeg_baseline` | `rgb8-odd` | decode-reference-stream | 1.3003 | 1.3322 | 0.976x | ok |
-| `jpeg_baseline` | `rgb8-odd` | encode | 2.3014 | 2.2069 | 1.043x | ok |
-| `jpeg_baseline` | `ybr422` | decode-pure-stream | 1.1039 | 1.1866 | 0.930x | ok |
-| `jpeg_baseline` | `ybr422` | decode-reference-stream | 1.2092 | 1.2127 | 0.997x | ok |
-| `jpeg_baseline` | `ybr422` | encode | 2.8787 | 2.9803 | 0.966x | ok |
-| `jpeg_process2_4` | `mono12-smooth` | decode-pure-stream | 9.4770 | 9.6697 | 0.980x | ok |
-| `jpeg_process2_4` | `mono12-smooth` | encode | 12.3511 | 11.4372 | 1.080x | ok |
-| `jpeg_process2_4` | `mono8-flat` | decode-pure-stream | 1.3291 | 1.3817 | 0.962x | ok |
-| `jpeg_process2_4` | `mono8-flat` | decode-reference-stream | 1.3698 | 1.2628 | 1.085x | ok |
-| `jpeg_process2_4` | `mono8-flat` | encode | 2.2149 | 2.3762 | 0.932x | ok |
-| `jpeg_process2_4` | `ref-jpeg-extended-12bit` | decode-fixture | 0.4938 | 0.5767 | 0.856x | ok |
-| `jpeg_process2_4` | `rgb8-odd` | decode-pure-stream | 1.3260 | 1.2599 | 1.052x | ok |
-| `jpeg_process2_4` | `rgb8-odd` | decode-reference-stream | 1.3275 | 1.2824 | 1.035x | ok |
-| `jpeg_process2_4` | `rgb8-odd` | encode | 2.3831 | 2.2086 | 1.079x | ok |
-| `jpeg_lossless_14` | `mono16-signed` | decode-pure-stream | 1.1403 | 1.1431 | 0.998x | ok |
-| `jpeg_lossless_14` | `mono16-signed` | encode | 2.1253 | 3.2739 | 0.649x | ok |
-| `jpeg_lossless_14` | `ref-jpeg-lossless-p14` | decode-fixture | 2.3798 | 2.8092 | 0.847x | ok |
-| `jpeg_lossless_14` | `rgb8-odd` | decode-pure-stream | 2.3101 | 2.6865 | 0.860x | ok |
-| `jpeg_lossless_14` | `rgb8-odd` | decode-reference-stream | 2.2851 | 2.6676 | 0.857x | ok |
-| `jpeg_lossless_14` | `rgb8-odd` | encode | 6.2118 | 8.4794 | 0.733x | ok |
-| `jpeg_lossless_sv1` | `mono12-smooth` | decode-pure-stream | 10.5963 | 10.5864 | 1.001x | ok |
-| `jpeg_lossless_sv1` | `mono12-smooth` | encode | 13.3910 | 14.7018 | 0.911x | ok |
-| `jpeg_lossless_sv1` | `mono16-signed` | decode-pure-stream | 1.1186 | 1.4813 | 0.755x | ok |
-| `jpeg_lossless_sv1` | `mono16-signed` | encode | 2.0847 | 3.2329 | 0.645x | ok |
-| `jpeg_lossless_sv1` | `ref-jpeg70` | decode-fixture | 0.2777 | 0.6469 | 0.429x | ok |
-| `jpeg_lossless_sv1` | `rgb8-odd` | decode-pure-stream | 2.2647 | 2.7056 | 0.837x | ok |
-| `jpeg_lossless_sv1` | `rgb8-odd` | decode-reference-stream | 2.2526 | 2.6407 | 0.853x | ok |
-| `jpeg_lossless_sv1` | `rgb8-odd` | encode | 6.3539 | 9.2449 | 0.687x | ok |
+| `jpeg_baseline` | `mono8-flat` | decode-pure-stream | 1.4928 | 1.3889 | 1.075x | retest |
+| `jpeg_baseline` | `mono8-flat` | encode | 2.3979 | 2.5227 | 0.951x | ok |
+| `jpeg_baseline` | `ref-jpeg422` | decode-fixture | 11.3834 | 13.2440 | 0.860x | ok |
+| `jpeg_baseline` | `ref-jpeg444` | decode-fixture | 11.3685 | 13.5979 | 0.836x | ok |
+| `jpeg_baseline` | `rgb8-odd` | decode-pure-stream | 1.5981 | 1.4400 | 1.110x | ok |
+| `jpeg_baseline` | `rgb8-odd` | encode | 2.3879 | 2.3958 | 0.997x | ok |
+| `jpeg_baseline` | `ybr422` | decode-pure-stream | 1.3592 | 1.3008 | 1.045x | ok |
+| `jpeg_baseline` | `ybr422` | decode-reference-stream | 1.3681 | 1.3660 | 1.002x | ok |
+| `jpeg_baseline` | `ybr422` | encode | 3.2059 | 3.2968 | 0.972x | ok |
+| `jpeg_process2_4` | `mono12-smooth` | decode-pure-stream | 9.7397 | 9.9960 | 0.974x | ok |
+| `jpeg_process2_4` | `mono12-smooth` | encode | 11.8635 | 11.1004 | 1.069x | ok |
+| `jpeg_process2_4` | `mono8-flat` | decode-pure-stream | 1.4889 | 1.4699 | 1.013x | ok |
+| `jpeg_process2_4` | `mono8-flat` | encode | 2.2362 | 2.5072 | 0.892x | ok |
+| `jpeg_process2_4` | `ref-jpeg-extended-12bit` | decode-fixture | 0.4848 | 0.5785 | 0.838x | ok |
+| `jpeg_process2_4` | `rgb8-odd` | decode-pure-stream | 1.4566 | 1.2811 | 1.137x | retest |
+| `jpeg_process2_4` | `rgb8-odd` | encode | 2.4097 | 2.1539 | 1.119x | ok |
+| `jpeg_lossless_14` | `mono16-signed` | decode-pure-stream | 1.1899 | 1.2351 | 0.963x | ok |
+| `jpeg_lossless_14` | `mono16-signed` | encode | 2.2530 | 3.4132 | 0.660x | ok |
+| `jpeg_lossless_14` | `ref-jpeg-lossless-p14` | decode-fixture | 2.4025 | 2.8157 | 0.853x | ok |
+| `jpeg_lossless_14` | `rgb8-odd` | decode-pure-stream | 2.3109 | 2.7263 | 0.848x | ok |
+| `jpeg_lossless_14` | `rgb8-odd` | decode-reference-stream | 2.3343 | 2.6917 | 0.867x | ok |
+| `jpeg_lossless_14` | `rgb8-odd` | encode | 6.4840 | 8.9891 | 0.721x | ok |
+| `jpeg_lossless_sv1` | `mono12-smooth` | decode-pure-stream | 10.6731 | 10.9287 | 0.977x | ok |
+| `jpeg_lossless_sv1` | `mono12-smooth` | encode | 13.2768 | 14.7048 | 0.903x | ok |
+| `jpeg_lossless_sv1` | `mono16-signed` | decode-pure-stream | 1.2144 | 1.7425 | 0.697x | ok |
+| `jpeg_lossless_sv1` | `mono16-signed` | encode | 2.2953 | 3.5547 | 0.646x | ok |
+| `jpeg_lossless_sv1` | `ref-jpeg70` | decode-fixture | 0.3100 | 0.7423 | 0.418x | ok |
+| `jpeg_lossless_sv1` | `rgb8-odd` | decode-pure-stream | 2.3802 | 2.8652 | 0.831x | ok |
+| `jpeg_lossless_sv1` | `rgb8-odd` | decode-reference-stream | 2.5138 | 3.0553 | 0.823x | ok |
+| `jpeg_lossless_sv1` | `rgb8-odd` | encode | 6.3961 | 9.0717 | 0.705x | ok |
 | `jpegls_lossless` | `mono10-inverted` | decode-pure-stream | 1.9848 | 2.0254 | 0.980x | ok |
 | `jpegls_lossless` | `mono10-inverted` | encode | 2.1928 | 3.4795 | 0.630x | ok |
 | `jpegls_lossless` | `mono12-detail` | decode-pure-stream | 2.4200 | 2.5654 | 0.943x | ok |
@@ -356,37 +333,52 @@ dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
 .\benchmarks\Invoke-CodecComparison.ps1 -Format rle,jpeg_baseline,jpeg_process2_4,jpeg_lossless_14,jpeg_lossless_sv1,jpegls_lossless,jpegls_near_lossless,j2k_lossless,j2k_lossy,htj2k_lossless,htj2k_lossless_rpcl,htj2k_lossy -Rounds 3 -Runs 63 -Output artifacts/codec-comparison/full-current-new
 ```
 
+Repair-specific JPEG timing command (same CPU and corpus):
+
+```powershell
+.\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_baseline,jpeg_process2_4,jpeg_lossless_14,jpeg_lossless_sv1 -Cpu 20 -Rounds 3 -Runs 63 -Output artifacts/codec-comparison/jpeg-repair-paired-new
+```
+
+The two retested cases use `--compare --format <syntax> --case <name> --cpu 20
+--runs 252 --output <new-directory>`, in three fresh process rounds, with
+`--reference-first` in rounds 1 and 3 and `DOTNET_TieredCompilation=0`.
+
 Current strict verification command:
 
 ```powershell
 dotnet benchmarks/fo-dicom.PureCodecs.Benchmarks/bin/Release/net10.0/fo-dicom.PureCodecs.Benchmarks.dll --compare --full --verify-only --cpu 20 --output artifacts/codec-comparison/full-strict-new
 ```
 
-Current [strict raw comparisons](../../artifacts/codec-comparison/full-current-strict/comparison.jsonl)
+Current [strict raw comparisons](../../artifacts/codec-comparison/jpeg-repair-after-full/comparison.jsonl)
 contain every binary failure, including same-stream differences formerly accepted by tolerance.
 The comparison script intentionally exits nonzero for validation failures, slow rows
 or required retests. This run does not accept all codec families.
 Raw evidence: [host](../../artifacts/codec-comparison/full-current/host.json),
-[aggregate timings](../../artifacts/codec-comparison/full-current/summary.json),
-[timing CSV](../../artifacts/codec-comparison/full-current/timings.csv),
-[qualification data](../../artifacts/codec-comparison/full-current/qualification-summary.json),
-[failure list](../../artifacts/codec-comparison/full-current/failures.txt) and
+[aggregate timings](../../artifacts/codec-comparison/jpeg-repair-after-full/summary.json),
+[timing CSV](../../artifacts/codec-comparison/jpeg-repair-after-full/timings.csv),
+[qualification data](../../artifacts/codec-comparison/jpeg-repair-after-full/qualification-summary.json),
+[failure list](../../artifacts/codec-comparison/jpeg-repair-after-full/failures.txt) and
 [supplemental paths](../../artifacts/codec-comparison/full-current/failed-paths/results.json).
+Current JPEG [timings](../../artifacts/codec-comparison/jpeg-repair-after-full/jpeg-timings.json),
+[retest ratios](../../artifacts/codec-comparison/jpeg-repair-after-full/jpeg-retests.json),
+[all-family CSV](../../artifacts/codec-comparison/jpeg-repair-after-full/timings.csv),
+initial rounds in `artifacts/codec-comparison/jpeg-repair-paired/` and additional
+rounds in `artifacts/codec-comparison/jpeg-repair-retest/` supersede the earlier JPEG timings.
 Each `<syntax>-<round>` directory retains original DICOM outputs, `comparison.jsonl`,
 `batches.jsonl` and worker logs. These artifacts are local and ignored by Git;
 the tables above retain the current summary, not the original pixel evidence.
 
 ### Current Regression Checks
 
-After correcting the benchmark's binary gate, the full Release unit suite passed
-**1038/1038**: 742 managed tests and 296 reference tests in separate processes,
-zero failures and skips. This does not override the 22 strict benchmark failures;
-the unit suite alone does not establish full binary compatibility.
-
-A real `mono8-flat` regression check rejected encoded differences and both
-same-stream decoder differences after the correction. A ten-operation timing
-request returned failure with **zero qualified operations and an empty batch log**.
-The strict full-matrix run also confirmed that all five exact RLE profiles still pass.
+After the JPEG alignment repair, the full Release suite passed **1043/1043**:
+742 managed tests and 301 reference tests in separate processes, zero skips.
+The 19 JPEG alignment regressions also passed with `DOTNET_EnableHWIntrinsic=0`
+and separately with `DOTNET_EnableAVX2=0`, checking scalar and narrower-vector
+execution on this x64 host. These runs do not replace ARM64 hardware timings.
+Strict same-stream assertions also cover the existing JPEG integration tests;
+lossy source-error tolerances remain separate.
+The unchanged full benchmark corpus passes 46/59 profiles, including all five
+RLE and all sixteen JPEG profiles. Thirteen failures in other families remain.
 
 ## Known Interoperability Failures
 
@@ -478,7 +470,7 @@ The `Requires=NativeReference` tests compare against the `fo-dicom.Codecs`
 native codecs. They require Windows because the reference native libraries
 corrupt the process heap on Linux, so the Linux CI gate excludes them. On
 Windows, run them with `--filter-trait "Requires=NativeReference"` instead of
-`--filter-not-trait`. The current split is 742 pure-codec tests and 296
+`--filter-not-trait`. The current split is 742 pure-codec tests and 301
 reference-comparison tests; run the two halves in separate processes, because
 mixing them in one process lets the reference heap corruption abort the host
 intermittently.
