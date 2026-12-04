@@ -1,3 +1,5 @@
+using System;
+
 namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 {
     internal sealed class JpegLsGradientQuantizer
@@ -8,6 +10,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         private readonly int _offset;
         private readonly bool _saturatedTails;
         private readonly bool _fullRange;
+
+        internal sbyte[] Table => _gradients;
 
         public static JpegLsGradientQuantizer Create(JpegLsTraits traits)
         {
@@ -45,6 +49,15 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             q1 = Lookup(aboveRight - above);
             q2 = Lookup(above - aboveLeft);
             q3 = Lookup(aboveLeft - left);
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        internal int LookupReconstructed(int gradient)
+        {
+            // Reconstructed samples are clipped to MAXVAL, so this index is in the full-range table.
+            return _fullRange
+                ? System.Runtime.CompilerServices.Unsafe.Add(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(_gradients.AsSpan()), gradient + _offset)
+                : Lookup(gradient);
         }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]

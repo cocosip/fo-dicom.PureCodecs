@@ -6,6 +6,30 @@ namespace FellowOakDicom.PureCodecs.Tests;
 public sealed class JpegLsCodingPrimitiveTests
 {
     [Fact]
+    public void Run_lengths_preserve_zero_runs_after_long_runs_and_at_line_ends()
+    {
+        var traits = JpegLsTraits.CreateDefault(255, 0, 64);
+        var writer = new JpegLsGolombCodeWriter();
+        var encoder = new JpegLsRunModeScanner(traits);
+        var lengths = new[] { 0, 1, 2, 31, 0, 1024, 0, 32768, 0, 1, 9, 0, 65535, 3, 0 };
+        foreach (var length in lengths)
+        {
+            encoder.EncodeRunLength(writer, length, false);
+            encoder.DecrementRunIndex();
+        }
+        encoder.EncodeRunLength(writer, 257, true);
+        var reader = new JpegLsGolombCodeReader(writer.ToArray());
+        var decoder = new JpegLsRunModeScanner(traits);
+        foreach (var length in lengths)
+        {
+            Assert.Equal(length, decoder.DecodeRunLength(reader, length + 3));
+            decoder.DecrementRunIndex();
+        }
+        Assert.Equal(257, decoder.DecodeRunLength(reader, 257));
+        Assert.Equal(encoder.RunIndex, decoder.RunIndex);
+    }
+
+    [Fact]
     public void Golomb_segment_reader_never_consumes_surrounding_bytes()
     {
         var bytes = new byte[] { 0xFF, JpegLsMarker.RST0, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 0xFF, JpegLsMarker.RST0 + 1 };

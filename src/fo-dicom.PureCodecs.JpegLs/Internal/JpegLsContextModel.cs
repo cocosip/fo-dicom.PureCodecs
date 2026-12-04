@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System;
+using System.Runtime.InteropServices;
 
 namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 {
@@ -25,6 +26,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         }
 
         public JpegLsTraits Traits { get; }
+
+        internal sbyte[] GradientTable => _quantizer.Table;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool IsRunContext(in JpegLsRegularContextState context) => context.IsRunContext;
@@ -59,6 +62,16 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal int QuantizeGradient(int gradient) => _quantizer.Lookup(gradient);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int QuantizeReconstructedGradient(int gradient) => _quantizer.LookupReconstructed(gradient);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal ref JpegLsRegularContextState GetReconstructedContext(int index)
+        {
+            // Three quantized reconstructed gradients give an absolute context ID at most 364.
+            return ref Unsafe.Add(ref MemoryMarshal.GetReference(_regularContexts.AsSpan()), index);
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ref JpegLsRegularContextState GetContext(int left, int above, int aboveLeft, int aboveRight,

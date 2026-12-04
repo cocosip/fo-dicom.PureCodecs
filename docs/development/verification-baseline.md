@@ -74,6 +74,15 @@ the formal/retest series match frozen pre-change outputs. The report records
 temporary limits separately. The published reference still has its two
 invalid-color-output failures; full interoperability-stage acceptance stays open.
 
+The subsequent [JPEG-LS row-processing refactor](jpegls-row-processing-2026-12-04.md)
+passes **1038/1038** Release tests (742 managed and 296 reference, zero
+failures or skips), plus 150 scalar JPEG-LS tests and modern .NET/net472
+consumer smoke. All 23 repaired-reference profiles pass, including scalar
+execution, and 93 encoded/198 decoded frame comparisons match frozen outputs.
+Of 44 timing rows, 33 clearly meet 1.20x, five reproducibly miss it and six
+remain inconclusive. The original performance gate and both published-reference
+color failures remain open; no new temporary limits or stage advancement apply.
+
 | Check | Result |
 | --- | --- |
 | Release test suite | `934` passed, `0` failed, `0` skipped |
@@ -105,7 +114,7 @@ The `Requires=NativeReference` tests compare against the `fo-dicom.Codecs`
 native codecs. They require Windows because the reference native libraries
 corrupt the process heap on Linux, so the Linux CI gate excludes them. On
 Windows, run them with `--filter-trait "Requires=NativeReference"` instead of
-`--filter-not-trait`. The current split is 731 pure-codec tests and 292
+`--filter-not-trait`. The current split is 742 pure-codec tests and 296
 reference-comparison tests; run the two halves in separate processes, because
 mixing them in one process lets the reference heap corruption abort the host
 intermittently.

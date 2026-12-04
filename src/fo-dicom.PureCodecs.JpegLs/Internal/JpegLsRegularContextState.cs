@@ -29,12 +29,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int GetGolombParameter()
         {
-            var parameter = _parameter;
-            if ((N << parameter) < A || (parameter != 0 && (N << (parameter - 1)) >= A))
-            {
-                _parameter = parameter = ComputeGolombParameter(A, N);
-            }
-            return parameter;
+            return _parameter;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -95,6 +90,11 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             B = b;
             C = c;
             N = n;
+            var parameter = _parameter;
+            if ((n << parameter) < a || (parameter != 0 && (n << (parameter - 1)) >= a))
+            {
+                _parameter = ComputeGolombParameter(a, n);
+            }
         }
     }
 }

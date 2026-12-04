@@ -39,18 +39,63 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int DecodeMappedValue(int parameter, int limit, int quantizedBitsPerPixel)
         {
-            var head = (uint)((_currentByte << (64 - _bitsRemaining)) >> 32);
-            if (_bitsRemaining != 0 && head != 0)
+            return DecodeMappedValue(parameter, limit, quantizedBitsPerPixel, ref _currentByte, ref _bitsRemaining);
+        }
+
+        internal void GetCache(out ulong value, out int remaining)
+        {
+            value = _currentByte;
+            remaining = _bitsRemaining;
+        }
+
+        internal void SetCache(ulong value, int remaining)
+        {
+            _currentByte = value;
+            _bitsRemaining = remaining;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int ReadBit(ref ulong cache, ref int remaining)
+        {
+            if (remaining != 0) { return (int)(cache >> --remaining) & 1; }
+            SetCache(cache, remaining);
+            var value = ReadBit();
+            GetCache(out cache, out remaining);
+            return value;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int ReadBits(int count, ref ulong cache, ref int remaining)
+        {
+            if ((uint)count <= 31 && count <= remaining)
+            {
+                remaining -= count;
+                return (int)((cache >> remaining) & ((1u << count) - 1));
+            }
+            SetCache(cache, remaining);
+            var value = ReadBitsSlow(count);
+            GetCache(out cache, out remaining);
+            return value;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int DecodeMappedValue(int parameter, int limit, int quantizedBitsPerPixel, ref ulong cache, ref int remaining)
+        {
+            var head = (uint)((cache << (64 - remaining)) >> 32);
+            if (remaining != 0 && head != 0)
             {
                 var zeros = CountLeadingZeros(head);
                 var length = zeros + 1 + parameter;
-                if (length <= _bitsRemaining && zeros < limit - quantizedBitsPerPixel - 1)
+                if (length <= remaining && zeros < limit - quantizedBitsPerPixel - 1)
                 {
-                    _bitsRemaining -= length;
-                    return (zeros << parameter) | (int)((_currentByte >> _bitsRemaining) & ((1u << parameter) - 1));
+                    remaining -= length;
+                    return (zeros << parameter) | (int)((cache >> remaining) & ((1u << parameter) - 1));
                 }
             }
-            return DecodeMappedValueSlow(parameter, limit, quantizedBitsPerPixel);
+            SetCache(cache, remaining);
+            var result = DecodeMappedValueSlow(parameter, limit, quantizedBitsPerPixel);
+            GetCache(out cache, out remaining);
+            return result;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -78,10 +123,21 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             return parameter == 0 ? highBits : (highBits << parameter) + ReadBits(parameter);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int ReadBits(int bitCount)
         {
-            if (bitCount < 0 || bitCount > 31)
+            if ((uint)bitCount <= 31 && bitCount <= _bitsRemaining)
+            {
+                _bitsRemaining -= bitCount;
+                return (int)((_currentByte >> _bitsRemaining) & ((1u << bitCount) - 1));
+            }
+            return ReadBitsSlow(bitCount);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private int ReadBitsSlow(int bitCount)
+        {
+            if ((uint)bitCount > 31)
             {
                 throw new ArgumentOutOfRangeException(nameof(bitCount), "JPEG-LS bit count is out of range.");
             }

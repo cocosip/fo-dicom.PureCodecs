@@ -56,29 +56,61 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             writer.WriteBits(runLength, RunIndexBitCounts[RunIndex] + 1);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int DecodeRunLength(JpegLsGolombCodeReader reader, int remainingInLine)
         {
-            var runLength = 0;
-            while (reader.ReadBit() == 1)
+            reader.GetCache(out var cache, out var remaining);
+            var length = DecodeRunLength(reader, remainingInLine, ref cache, ref remaining);
+            reader.SetCache(cache, remaining);
+            return length;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int DecodeRunLength(JpegLsGolombCodeReader reader, int remainingInLine, ref ulong cache, ref int remaining)
+        {
+            if (reader.ReadBit(ref cache, ref remaining) == 0)
             {
-                var count = Math.Min(1 << RunIndexBitCounts[RunIndex], remainingInLine - runLength);
+                var bits = RunIndexBitCounts[RunIndex];
+                var length = bits == 0 ? 0 : reader.ReadBits(bits, ref cache, ref remaining);
+                return length <= remainingInLine ? length : throw new InvalidOperationException("JPEG-LS run length exceeds the remaining line length.");
+            }
+            reader.SetCache(cache, remaining);
+            var result = DecodeRunLengthAfterOne(reader, remainingInLine);
+            reader.GetCache(out cache, out remaining);
+            return result;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private int DecodeRunLengthAfterOne(JpegLsGolombCodeReader reader, int remainingInLine)
+        {
+            var runLength = 0;
+            var runIndex = RunIndex;
+            do
+            {
+                var step = 1 << RunIndexBitCounts[runIndex];
+                var count = Math.Min(step, remainingInLine - runLength);
                 runLength += count;
-                if (count == (1 << RunIndexBitCounts[RunIndex]))
+                if (count == step && runIndex < 31)
                 {
-                    IncrementRunIndex();
+                    runIndex++;
                 }
 
                 if (runLength >= remainingInLine)
                 {
+                    RunIndex = runIndex;
                     return remainingInLine;
                 }
             }
+            while (reader.ReadBit() == 1);
 
-            if (RunIndexBitCounts[RunIndex] > 0)
-            {
-                runLength += reader.ReadBits(RunIndexBitCounts[RunIndex]);
-            }
+            RunIndex = runIndex;
+            return runLength + ReadRunRemainder(reader, remainingInLine - runLength, RunIndexBitCounts[runIndex]);
+        }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int ReadRunRemainder(JpegLsGolombCodeReader reader, int remainingInLine, int bitCount)
+        {
+            var runLength = bitCount == 0 ? 0 : reader.ReadBits(bitCount);
             return runLength > remainingInLine
                 ? throw new InvalidOperationException("JPEG-LS run length exceeds the remaining line length.")
                 : runLength;
@@ -102,9 +134,18 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int DecodeRunInterruption(JpegLsGolombCodeReader reader, JpegLsRunModeContext context)
         {
+            reader.GetCache(out var cache, out var remaining);
+            var error = DecodeRunInterruption(reader, context, ref cache, ref remaining);
+            reader.SetCache(cache, remaining);
+            return error;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int DecodeRunInterruption(JpegLsGolombCodeReader reader, JpegLsRunModeContext context, ref ulong cache, ref int remaining)
+        {
             var parameter = context.GetGolombParameter();
             var runInterruptionType = ReferenceEquals(context, RunInterruptionContexts[1]) ? 1 : 0;
-            var mapped = reader.DecodeMappedValue(parameter, _traits.Limit - RunIndexBitCounts[RunIndex] - 1, _traits.QuantizedBitsPerPixel);
+            var mapped = reader.DecodeMappedValue(parameter, _traits.Limit - RunIndexBitCounts[RunIndex] - 1, _traits.QuantizedBitsPerPixel, ref cache, ref remaining);
             var errorValue = context.ComputeErrorValue(mapped + runInterruptionType, parameter);
             context.Update(errorValue, mapped, _traits.ResetThreshold);
             return errorValue;

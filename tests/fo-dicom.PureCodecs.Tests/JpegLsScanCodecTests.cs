@@ -6,6 +6,88 @@ namespace FellowOakDicom.PureCodecs.Tests;
 public sealed class JpegLsScanCodecTests
 {
     [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void Byte_run_search_matches_scalar_stream_at_vector_and_near_boundaries(int near)
+    {
+        foreach (var width in new[] { 1, 31, 32, 33, 63, 64, 65, 129 })
+        {
+            for (var change = 0; change < width; change++)
+            {
+                var input = Enumerable.Repeat((byte)127, width * 3).ToArray();
+                input[change] = (byte)(127 + near);
+                input[width + change] = (byte)(127 + near + 1);
+                input[width * 2 + change] = 255;
+                var codec = new JpegLsScanCodec(width, 3, 1, 8, near);
+                Assert.Equal(codec.Encode(input.Select(sample => (int)sample).ToArray()), codec.EncodeBytes(input, 8));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(8, 1, JpegLsInterleaveMode.None)]
+    [InlineData(12, 1, JpegLsInterleaveMode.None)]
+    [InlineData(8, 3, JpegLsInterleaveMode.Line)]
+    [InlineData(8, 3, JpegLsInterleaveMode.Sample)]
+    public void Lossless_reconstruction_bounds_gradients_when_storage_contains_unused_high_bits(
+        int precision, int components, JpegLsInterleaveMode mode)
+    {
+        var input = Enumerable.Range(0, 33 * 3 * components)
+            .Select(index => index % 2 == 0 ? 65535 - index : index).ToArray();
+        var bytes = new byte[input.Length * 2];
+        for (var index = 0; index < input.Length; index++)
+        {
+            bytes[index * 2] = (byte)input[index];
+            bytes[index * 2 + 1] = (byte)(input[index] >> 8);
+        }
+        var codec = new JpegLsScanCodec(33, 3, components, precision, 0, mode);
+        var expected = input.Select(sample => sample & ((1 << precision) - 1)).ToArray();
+        Assert.Equal(expected, codec.Decode(codec.Encode(input)));
+        Assert.Equal(expected, codec.Decode(codec.EncodeBytes(bytes, 16)));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void Line_interleaved_encode_does_not_allocate_processing_objects_for_every_row(int near)
+    {
+        var input = Enumerable.Range(0, 5 * 1025 * 3).Select(index => index % 3 * 61 + 7).ToArray();
+        var original = input.ToArray();
+        var codec = new JpegLsScanCodec(5, 1025, 3, 8, near, JpegLsInterleaveMode.Line);
+        var expected = codec.Encode(input);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var actual = codec.Encode(input);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(expected, actual);
+        Assert.Equal(original, input);
+        Assert.InRange(allocated, 0, 16_000);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void Line_interleaved_decode_does_not_allocate_processing_objects_for_every_row(int near)
+    {
+        const int width = 5;
+        const int height = 1025;
+        var input = Enumerable.Range(0, width * height * 3).Select(index => index * 37 & 255).ToArray();
+        var codec = new JpegLsScanCodec(width, height, 3, 8, near, JpegLsInterleaveMode.Line);
+        var encoded = codec.Encode(input);
+        var output = new int[input.Length];
+        codec.DecodeInto(encoded, output);
+        var expected = output.ToArray();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        codec.DecodeInto(encoded, output);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(expected, output);
+        for (var index = 0; index < input.Length; index++)
+        {
+            Assert.InRange(Math.Abs(input[index] - output[index]), 0, near);
+        }
+        Assert.InRange(allocated, 0, 16_000);
+    }
+
+    [Theory]
     [InlineData(1, 0, JpegLsInterleaveMode.None)]
     [InlineData(1, 2, JpegLsInterleaveMode.None)]
     [InlineData(3, 0, JpegLsInterleaveMode.None)]

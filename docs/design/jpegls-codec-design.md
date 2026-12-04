@@ -267,6 +267,13 @@ The current implementation is fully managed and lives in `fo-dicom.PureCodecs.Jp
 - `DicomJpegLsParams` exposes `AllowedError`, `InterleaveMode`, and `ColorTransform` with defaults matching `fo-dicom.Codecs` where applicable.
 - The encoder emits one JPEG-LS codestream per DICOM frame with SOI, SOF55, LSE preset coding parameters, SOS, scan data, and EOI.
 - The scan codec implements regular mode, run mode, Golomb coding, context modeling, default or LSE-provided JPEG-LS thresholds and reset values, and near-lossless sample reconstruction.
+- Separate row encoder and decoder engines keep two padded reconstruction
+  rows per component and allocate processing objects once per scan or restart
+  interval. Raw byte/word encoding and direct final-byte decoding avoid
+  whole-frame integer expansion when an inverse HP transform is unnecessary.
+  Local entropy state and portable runtime-selected vector packing/run search
+  preserve the scalar algorithm and exact encoded bytes. See the
+  [row-processing validation](../development/jpegls-row-processing-2026-12-04.md).
 - The encoder emits non-interleaved monochrome scans, sample-interleaved RGB scans, or line-interleaved scans according to the DICOM component layout. The decoder also accepts standard non-interleaved color codestreams containing one SOS scan per component, snapshots the effective LSE preset for each scan, and places decoded samples according to component selectors and the target planar layout; this path is validated with `fo-dicom.Codecs`/CharLS.
 - Before encoding, supported planar RGB is normalized through fo-dicom's planar-to-interleaved converter, then 8-bit `YBR_FULL` is independently normalized to RGB. Interleaved 8-bit `YBR_FULL_422` is normalized to RGB; planar `YBR_FULL_422` is rejected explicitly. Converted output is labeled interleaved RGB, including exact frame-length handling for odd-width `YBR_FULL_422` input. Interleaved `YBR_FULL` in 16-bit containers retains its original component domain and label. These paths are covered by public codec tests and original reference-generated component-stream fixtures.
 - Line interleave follows the CharLS state model: regular contexts and run interruption contexts are shared for the scan, while run index and left-edge line state are maintained per component.

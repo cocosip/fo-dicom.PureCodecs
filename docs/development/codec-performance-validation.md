@@ -128,6 +128,15 @@ report explicitly lists user-authorized temporary limits for 26 rows, with
 18 retaining 1.20. The original 1.20x gate and the two published-reference
 color failures remain open. No next family is advanced.
 
+The subsequent [JPEG-LS row-processing refactor](jpegls-row-processing-2026-12-04.md)
+passes 1038/1038 Release tests, 150 scalar JPEG-LS tests, package consumer
+smoke, and all 23 repaired-reference dataset profiles. Separate encoder and
+decoder row engines preserve frozen original bytes. Of 44 measured rows,
+36 combined ratios are at most 1.20; the retained series and batch evidence
+classify 33 as clear passes, five as reproducible misses and six as
+inconclusive. No further temporary limits are introduced. Published-reference
+color failures remain failures, and JPEG-LS acceptance stays open.
+
 To reproduce independent process rounds with the frozen corpus, build the
 standalone benchmark in Release, then run:
 

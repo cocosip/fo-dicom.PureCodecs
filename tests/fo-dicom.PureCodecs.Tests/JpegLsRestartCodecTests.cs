@@ -22,6 +22,49 @@ public sealed class JpegLsRestartCodecTests
     };
 
     [Theory]
+    [InlineData(JpegLsInterleaveMode.Line, 0)]
+    [InlineData(JpegLsInterleaveMode.Line, 2)]
+    [InlineData(JpegLsInterleaveMode.Sample, 0)]
+    [InlineData(JpegLsInterleaveMode.Sample, 2)]
+    public void Rgb_restart_intervals_reset_all_component_rows_and_shared_statistics(JpegLsInterleaveMode mode, int near)
+    {
+        const ushort width = 33;
+        const ushort height = 19;
+        const int interval = 2;
+        var frame = Enumerable.Range(0, width * height * 3).Select(index =>
+        {
+            var pixel = index / 3;
+            var component = index % 3;
+            return (byte)((pixel % width < 17 ? pixel / width * 19 : pixel * 37) + component * 61);
+        }).ToArray();
+        var source = DicomPixelData.Create(DicomPixelDataFixtures.CreateRgbInterleaved(height, width, frame));
+        var writer = new JpegLsMarkerWriter();
+        writer.WriteStandalone(JpegLsMarker.SOI);
+        writer.WriteSegment(JpegLsMarker.SOF55, new byte[] { 8, 0, (byte)height, 0, (byte)width, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0 });
+        writer.WriteSegment(JpegLsMarker.DRI, new byte[] { 0, interval });
+        writer.WriteSegment(JpegLsMarker.SOS, new byte[] { 3, 1, 0, 2, 0, 3, 0, (byte)near, (byte)mode, 0 });
+        for (var y = 0; y < height; y += interval)
+        {
+            var count = Math.Min(interval, height - y);
+            var samples = frame.Skip(y * width * 3).Take(count * width * 3).Select(value => (int)value).ToArray();
+            writer.WriteRaw(new JpegLsScanCodec(width, count, 3, 8, near, mode).Encode(samples));
+            if (y + count < height) { writer.WriteStandalone((byte)(JpegLsMarker.RST0 + y / interval % 8)); }
+        }
+        writer.WriteStandalone(JpegLsMarker.EOI);
+        var compressed = CreatePixelData(source, near == 0 ? DicomTransferSyntax.JPEGLSLossless : DicomTransferSyntax.JPEGLSNearLossless);
+        compressed.AddFrame(new MemoryByteBuffer(writer.ToArray()));
+        var pureOutput = CreateRawTarget(source);
+        var referenceOutput = CreateRawTarget(source);
+        IDicomCodec pure = near == 0 ? new DicomJpegLsLosslessCodec() : new DicomJpegLsNearLosslessCodec();
+        IDicomCodec reference = near == 0 ? new NativeJpegLsLosslessCodec() : new FellowOakDicom.Imaging.NativeCodec.DicomJpegLsNearLosslessCodec();
+        pure.Decode(compressed, pureOutput, pure.GetDefaultParameters());
+        reference.Decode(compressed, referenceOutput, reference.GetDefaultParameters());
+        PixelDataAssertions.FramesMatchExactly(referenceOutput, pureOutput);
+        var actual = pureOutput.GetFrame(0).Data;
+        for (var index = 0; index < frame.Length; index++) { Assert.InRange(Math.Abs(frame[index] - actual[index]), 0, near); }
+    }
+
+    [Theory]
     [InlineData(2)]
     [InlineData(3)]
     [InlineData(4)]
@@ -354,6 +397,7 @@ public sealed class JpegLsRestartCodecTests
             { DicomTag.PixelRepresentation, (ushort)source.PixelRepresentation },
             { DicomTag.SamplesPerPixel, source.SamplesPerPixel },
         };
+        if (source.SamplesPerPixel > 1) { dataset.Add(DicomTag.PlanarConfiguration, (ushort)source.PlanarConfiguration); }
 
         return DicomPixelData.Create(dataset, true);
     }

@@ -39,17 +39,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 pixelData.BitsStored,
                 nearLossless,
                 interleaveMode);
-            byte[] scan;
-            var samples = ArrayPool<int>.Shared.Rent(expectedSamples);
-            try
-            {
-                BytesToSamples(rawFrame, pixelData.BitsAllocated, samples);
-                scan = scanCodec.Encode(samples, ownsSamples: true);
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(samples);
-            }
+            var scan = scanCodec.EncodeBytes(rawFrame, pixelData.BitsAllocated);
 
             var writer = new JpegLsMarkerWriter();
             writer.WriteStandalone(JpegLsMarker.SOI);
@@ -95,10 +85,18 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             }
 
             var sampleCount = checked(parsed.FrameInfo.Width * parsed.FrameInfo.Height * parsed.FrameInfo.Components.Count);
+            if (parsed.ColorTransformation == 0)
+            {
+                var output = new byte[checked(sampleCount * targetPixelData.BytesAllocated)];
+                DecodeScans(parsed, new JpegLsScanDecoder.ByteSampleSink(output, parsed.FrameInfo.Width, parsed.FrameInfo.Height,
+                    parsed.FrameInfo.Components.Count, targetPixelData.BytesAllocated,
+                    targetPixelData.SamplesPerPixel > 1 && targetPixelData.PlanarConfiguration == PlanarConfiguration.Planar));
+                return output;
+            }
             var samples = ArrayPool<int>.Shared.Rent(sampleCount);
             try
             {
-                DecodeScans(parsed, samples);
+                DecodeScans(parsed, new JpegLsScanDecoder.Int32SampleSink(samples, parsed.FrameInfo.Width, parsed.FrameInfo.Components.Count));
                 JpegLsColorTransform.ApplyInverse(samples.AsSpan(0, sampleCount), parsed.ColorTransformation, parsed.FrameInfo.BitsPerSample);
                 return SamplesToBytes(
                     samples, sampleCount,
@@ -209,7 +207,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             colorTransformation = transform;
         }
 
-        private static void DecodeScans(ParsedJpegLsFrame parsed, int[] samples)
+        private static void DecodeScans<TSink>(ParsedJpegLsFrame parsed, TSink sink)
+            where TSink : struct, JpegLsScanDecoder.ISampleSink
         {
             var frameInfo = parsed.FrameInfo;
             if (parsed.Scans.Count == 1)
@@ -226,12 +225,11 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                         onlyScan.Scan.NearLossless,
                         onlyScan.Scan.InterleaveMode,
                         onlyScan.Preset);
-                    codec.DecodeInto(onlyScan.Data, samples, onlyScan.RestartInterval);
+                    codec.DecodeInto(onlyScan.Data, sink, onlyScan.RestartInterval);
                     return;
                 }
             }
 
-            var pixelCount = checked(frameInfo.Width * frameInfo.Height);
             var decodedComponents = new bool[frameInfo.Components.Count];
             foreach (var parsedScan in parsed.Scans)
             {
@@ -255,11 +253,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                     parsedScan.Scan.NearLossless,
                     JpegLsInterleaveMode.None,
                     parsedScan.Preset);
-                var componentSamples = codec.Decode(parsedScan.Data, parsedScan.RestartInterval);
-                for (var pixel = 0; pixel < pixelCount; pixel++)
-                {
-                    samples[pixel * frameInfo.Components.Count + componentIndex] = componentSamples[pixel];
-                }
+                codec.DecodeInto(parsedScan.Data, sink, parsedScan.RestartInterval, componentIndex);
 
                 decodedComponents[componentIndex] = true;
             }
@@ -371,56 +365,6 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             payload[payload.Length - 2] = (byte)interleaveMode;
             payload[payload.Length - 1] = 0;
             return payload;
-        }
-
-        private static void BytesToSamples(byte[] frame, int bitsAllocated, int[] samples)
-        {
-            if (bitsAllocated == 8)
-            {
-                var index = 0;
-                if (Vector.IsHardwareAccelerated)
-                {
-                    var step = Vector<int>.Count;
-                    for (; index <= frame.Length - Vector<byte>.Count; index += Vector<byte>.Count)
-                    {
-                        Vector.Widen(new Vector<byte>(frame, index), out var low, out var high);
-                        Vector.Widen(low, out var first, out var second);
-                        Vector.Widen(high, out var third, out var fourth);
-                        Vector.AsVectorInt32(first).CopyTo(samples, index);
-                        Vector.AsVectorInt32(second).CopyTo(samples, index + step);
-                        Vector.AsVectorInt32(third).CopyTo(samples, index + 2 * step);
-                        Vector.AsVectorInt32(fourth).CopyTo(samples, index + 3 * step);
-                    }
-                }
-                for (; index < frame.Length; index++)
-                {
-                    samples[index] = frame[index];
-                }
-
-                return;
-            }
-
-            if (bitsAllocated != 16 || frame.Length % 2 != 0)
-            {
-                throw CreateException("JPEG-LS frame byte layout is invalid.");
-            }
-
-            var sampleIndex = 0;
-            if (Vector.IsHardwareAccelerated && BitConverter.IsLittleEndian)
-            {
-                var count = Vector<ushort>.Count;
-                for (; sampleIndex <= frame.Length / 2 - count; sampleIndex += count)
-                {
-                    var values = Vector.AsVectorUInt16(new Vector<byte>(frame, sampleIndex * 2));
-                    Vector.Widen(values, out var low, out var high);
-                    Vector.AsVectorInt32(low).CopyTo(samples, sampleIndex);
-                    Vector.AsVectorInt32(high).CopyTo(samples, sampleIndex + Vector<int>.Count);
-                }
-            }
-            for (; sampleIndex < frame.Length / 2; sampleIndex++)
-            {
-                samples[sampleIndex] = frame[sampleIndex * 2] | (frame[sampleIndex * 2 + 1] << 8);
-            }
         }
 
         private static byte[] SamplesToBytes(int[] samples, int sampleCount, int bitsAllocated, int componentCount, bool planar)
