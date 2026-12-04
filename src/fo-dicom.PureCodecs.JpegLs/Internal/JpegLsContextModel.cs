@@ -20,10 +20,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
             var initialA = Math.Max(2, (Traits.Range + 32) / 64);
             _regularContexts = new JpegLsRegularContextState[365];
-            for (var i = 0; i < _regularContexts.Length; i++)
-            {
-                _regularContexts[i] = new JpegLsRegularContextState(initialA, i == 0);
-            }
+            _regularContexts.AsSpan().Fill(new JpegLsRegularContextState(initialA));
+            _regularContexts[0] = new JpegLsRegularContextState(initialA, isRunContext: true);
         }
 
         public JpegLsTraits Traits { get; }

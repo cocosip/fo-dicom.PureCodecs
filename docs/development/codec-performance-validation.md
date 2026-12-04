@@ -117,6 +117,17 @@ same-stream decoded bytes. The ordinary dependency remains the published
 package; its failures are not accepted or hidden. Correctness work takes
 priority, with no new performance timings or codec-stage advancement.
 
+The subsequent [JPEG-LS performance follow-up](jpegls-performance-followup-2026-12-04.md)
+records nineteen further optimization variants, six complete CPU-20 paired
+rounds and larger short-case/boundary retests. The same 23 profiles pass with
+the complete repaired reference package; all frozen encoder and decoder
+outputs remain identical. Release regression passes 1023/1023 tests and
+modern .NET/net472 package smoke passes. Twenty-eight of 44 combined timing
+ratios are at most 1.20, but ten retain boundary or order uncertainty; the
+report explicitly lists user-authorized temporary limits for 26 rows, with
+18 retaining 1.20. The original 1.20x gate and the two published-reference
+color failures remain open. No next family is advanced.
+
 To reproduce independent process rounds with the frozen corpus, build the
 standalone benchmark in Release, then run:
 
@@ -885,6 +896,11 @@ record user-authorized temporary limits for the listed frozen cases after
 thirteen optimization experiments. They increase the original limit in 0.10x
 steps and do not change the global table, correctness requirements, or default
 benchmark classifier. The original JPEG-LS 1.20x target remains unmet.
+The [expanded follow-up limits](jpegls-performance-followup-2026-12-04.md#final-measurements-and-temporary-limits)
+supersede the narrow-case exceptions only for the listed frozen JPEG-LS
+profiles. They retain every measured pair and distinguish combined misses
+from original-target uncertainty. All 44 rows fit their listed temporary
+limits; that is not a claim that all rows meet the original 1.20x target.
 
 The [JPEG checkpoint](#jpeg-baseline) records historical frame measurements
 and the latest public API screening. Run any direct C/C++ frame benchmarks

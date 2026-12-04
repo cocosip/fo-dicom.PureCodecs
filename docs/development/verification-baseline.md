@@ -64,6 +64,16 @@ cases pass exact encoding and four-way decoding with a complete repaired
 reference NuGet package; the published reference's two invalid-output rows
 remain failures. The tracked dependency still uses the published package.
 
+The subsequent [JPEG-LS performance follow-up](jpegls-performance-followup-2026-12-04.md)
+passes **1023/1023** Release tests (731 managed and 292 reference, zero
+failures or skips), plus modern .NET and .NET Framework 4.7.2 package smoke.
+Portable SIMD and scalar paths preserve the same 23 repaired-reference
+benchmark profiles; all 174 encoded and 360 decoded frame comparisons in
+the formal/retest series match frozen pre-change outputs. The report records
+44 timing rows, the unmet original 1.20x target and 26 explicitly scoped
+temporary limits separately. The published reference still has its two
+invalid-color-output failures; full interoperability-stage acceptance stays open.
+
 | Check | Result |
 | --- | --- |
 | Release test suite | `934` passed, `0` failed, `0` skipped |
@@ -95,7 +105,7 @@ The `Requires=NativeReference` tests compare against the `fo-dicom.Codecs`
 native codecs. They require Windows because the reference native libraries
 corrupt the process heap on Linux, so the Linux CI gate excludes them. On
 Windows, run them with `--filter-trait "Requires=NativeReference"` instead of
-`--filter-not-trait`. The current split is 719 pure-codec tests and 288
+`--filter-not-trait`. The current split is 731 pure-codec tests and 292
 reference-comparison tests; run the two halves in separate processes, because
 mixing them in one process lets the reference heap corruption abort the host
 intermittently.

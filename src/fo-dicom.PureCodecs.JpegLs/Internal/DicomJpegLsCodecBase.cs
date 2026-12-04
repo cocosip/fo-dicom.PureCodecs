@@ -68,7 +68,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             {
                 try
                 {
-                    var decoded = _frameCodec.DecodeFrame(newPixelData, ToArray(oldPixelData.GetFrame(frame)));
+                    var decoded = _frameCodec.DecodeFrame(newPixelData, GetFrameBytes(oldPixelData.GetFrame(frame)));
                     newPixelData.AddFrame(CodecOutputBuffer.Create(decoded, oldPixelData.NumberOfFrames));
                 }
                 catch (Exception exception)
@@ -88,16 +88,18 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             return new DicomCodecException($"{TransferSyntax.UID.Name} {operation} frame {frame} failed.", exception);
         }
 
-        private static byte[] ToArray(IByteBuffer buffer)
+        private static byte[] GetFrameBytes(IByteBuffer buffer)
         {
+            var data = buffer.Data;
+            if (buffer.Size == data.Length) { return data; }
             var bytes = new byte[buffer.Size];
-            Buffer.BlockCopy(buffer.Data, 0, bytes, 0, bytes.Length);
+            Buffer.BlockCopy(data, 0, bytes, 0, bytes.Length);
             return bytes;
         }
 
         private static byte[] NormalizeFrameForEncode(DicomPixelData pixelData, IByteBuffer frame)
         {
-            IByteBuffer normalized = new MemoryByteBuffer(ToArray(frame));
+            IByteBuffer normalized = new MemoryByteBuffer(GetFrameBytes(frame));
             if (pixelData.PlanarConfiguration == PlanarConfiguration.Planar && pixelData.SamplesPerPixel > 1)
             {
                 if (pixelData.PhotometricInterpretation == PhotometricInterpretation.YbrFull422)
@@ -123,8 +125,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 normalized = PixelDataConverter.YbrFull422ToRgb(normalized, pixelData.Width);
             }
 
-            var expectedLength = pixelData.Width * pixelData.Height * pixelData.SamplesPerPixel * pixelData.BytesAllocated;
-            var bytes = ToArray(normalized);
+            var expectedLength = checked(pixelData.Width * pixelData.Height * pixelData.SamplesPerPixel * pixelData.BytesAllocated);
+            var bytes = GetFrameBytes(normalized);
             if (bytes.Length == expectedLength)
             {
                 return bytes;

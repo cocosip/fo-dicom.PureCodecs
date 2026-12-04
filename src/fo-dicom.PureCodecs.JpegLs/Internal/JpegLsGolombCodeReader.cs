@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System;
+using System.Buffers.Binary;
 using FellowOakDicom.Imaging.Codec;
 
 namespace FellowOakDicom.PureCodecs.JpegLs.Internal
@@ -7,14 +8,22 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
     internal sealed class JpegLsGolombCodeReader
     {
         private readonly byte[] _bytes;
+        private readonly int _end;
         private int _position;
         private ulong _currentByte;
         private int _bitsRemaining;
         private bool _previousByteWasFF;
 
         public JpegLsGolombCodeReader(byte[] bytes)
+            : this(new ArraySegment<byte>(bytes ?? throw new ArgumentNullException(nameof(bytes))))
         {
-            _bytes = bytes ?? throw new ArgumentNullException(nameof(bytes));
+        }
+
+        internal JpegLsGolombCodeReader(ArraySegment<byte> bytes)
+        {
+            _bytes = bytes.Array ?? throw new ArgumentNullException(nameof(bytes));
+            _position = bytes.Offset;
+            _end = bytes.Offset + bytes.Count;
         }
 
         public int Read(int parameter)
@@ -142,19 +151,19 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         public void ReadRestartMarker(byte expectedMarker, int completedLineCount)
         {
             AlignToByteBoundary();
-            if (_position >= _bytes.Length || _bytes[_position] != 0xFF)
+            if (_position >= _end || _bytes[_position] != 0xFF)
             {
                 throw new DicomCodecException(
                     $"JPEG-LS restart marker RST{expectedMarker - JpegLsMarker.RST0} is missing after line {completedLineCount}.");
             }
 
             _position++;
-            while (_position < _bytes.Length && _bytes[_position] == 0xFF)
+            while (_position < _end && _bytes[_position] == 0xFF)
             {
                 _position++;
             }
 
-            if (_position >= _bytes.Length)
+            if (_position >= _end)
             {
                 throw new DicomCodecException($"JPEG-LS restart marker code is truncated after line {completedLineCount}.");
             }
@@ -182,22 +191,20 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void FillByte()
         {
-            if (!_previousByteWasFF && _position <= _bytes.Length - 8
-                && _bytes[_position] != 0xFF && _bytes[_position + 1] != 0xFF
-                && _bytes[_position + 2] != 0xFF && _bytes[_position + 3] != 0xFF
-                && _bytes[_position + 4] != 0xFF && _bytes[_position + 5] != 0xFF
-                && _bytes[_position + 6] != 0xFF && _bytes[_position + 7] != 0xFF)
+            if (!_previousByteWasFF && _position <= _end - 8)
             {
-                _currentByte = ((ulong)_bytes[_position] << 56) | ((ulong)_bytes[_position + 1] << 48)
-                    | ((ulong)_bytes[_position + 2] << 40) | ((ulong)_bytes[_position + 3] << 32)
-                    | ((ulong)_bytes[_position + 4] << 24) | ((ulong)_bytes[_position + 5] << 16)
-                    | ((ulong)_bytes[_position + 6] << 8) | _bytes[_position + 7];
-                _position += 8;
-                _bitsRemaining = 64;
-                return;
+                var word = BinaryPrimitives.ReadUInt64BigEndian(_bytes.AsSpan(_position, 8));
+                var inverted = ~word;
+                if (((inverted - 0x0101010101010101UL) & ~inverted & 0x8080808080808080UL) == 0)
+                {
+                    _currentByte = word;
+                    _position += 8;
+                    _bitsRemaining = 64;
+                    return;
+                }
             }
             // Read ahead only ordinary bytes, so stuffing and restart markers keep their scalar handling.
-            if (!_previousByteWasFF && _position <= _bytes.Length - 4
+            if (!_previousByteWasFF && _position <= _end - 4
                 && _bytes[_position] != 0xFF && _bytes[_position + 1] != 0xFF
                 && _bytes[_position + 2] != 0xFF && _bytes[_position + 3] != 0xFF)
             {
@@ -207,7 +214,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 _bitsRemaining = 32;
                 return;
             }
-            if (_position >= _bytes.Length)
+            if (_position >= _end)
             {
                 throw new DicomCodecException("JPEG-LS Golomb code exceeds the input buffer.");
             }
@@ -234,18 +241,18 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         private bool TryPeekMarker(out byte marker)
         {
             marker = 0;
-            if (_position >= _bytes.Length || _bytes[_position] != 0xFF)
+            if (_position >= _end || _bytes[_position] != 0xFF)
             {
                 return false;
             }
 
             var markerOffset = _position + 1;
-            while (markerOffset < _bytes.Length && _bytes[markerOffset] == 0xFF)
+            while (markerOffset < _end && _bytes[markerOffset] == 0xFF)
             {
                 markerOffset++;
             }
 
-            if (markerOffset >= _bytes.Length || (_bytes[markerOffset] & 0x80) == 0)
+            if (markerOffset >= _end || (_bytes[markerOffset] & 0x80) == 0)
             {
                 return false;
             }

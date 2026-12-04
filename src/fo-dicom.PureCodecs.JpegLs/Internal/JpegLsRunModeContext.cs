@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 
 namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 {
@@ -19,20 +20,14 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
         public int NegativeErrorCount { get; private set; }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int GetGolombParameter()
         {
             var temp = A + (N >> 1) * _runInterruptionType;
-            var nTest = N;
-            var parameter = 0;
-            while (nTest < temp)
-            {
-                nTest <<= 1;
-                parameter++;
-            }
-
-            return parameter;
+            return JpegLsRegularContextState.ComputeGolombParameter(temp, N);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool ComputeMap(int errorValue, int parameter)
         {
             if (parameter == 0 && errorValue > 0 && 2 * NegativeErrorCount < N)
@@ -48,6 +43,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             return errorValue < 0 && parameter != 0;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int ComputeErrorValue(int mappedValue, int parameter)
         {
             var mapBit = mappedValue & 1;
@@ -56,6 +52,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             return mapCondition == (mapBit != 0) ? -absoluteValue : absoluteValue;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Update(int errorValue, int mappedErrorValue, int resetThreshold)
         {
             if (errorValue < 0)

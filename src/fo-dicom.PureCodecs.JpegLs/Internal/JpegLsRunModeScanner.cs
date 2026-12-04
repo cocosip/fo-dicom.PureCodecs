@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 
 namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 {
@@ -83,6 +84,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 : runLength;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void EncodeRunInterruption(JpegLsGolombCodeWriter writer, JpegLsRunModeContext context, int errorValue)
         {
             var parameter = context.GetGolombParameter();
@@ -97,6 +99,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             context.Update(errorValue, mappedError, _traits.ResetThreshold);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int DecodeRunInterruption(JpegLsGolombCodeReader reader, JpegLsRunModeContext context)
         {
             var parameter = context.GetGolombParameter();

@@ -8,7 +8,15 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int Predict(int left, int above, int aboveLeft)
         {
-            return Math.Min(Math.Max(left + above - aboveLeft, Math.Min(left, above)), Math.Max(left, above));
+            var difference = left - above;
+            var negative = difference & (difference >> 31);
+            var minimum = above + negative;
+            var maximum = left - negative;
+            var prediction = left + above - aboveLeft;
+            var lower = prediction - minimum;
+            prediction -= lower & (lower >> 31);
+            var upper = maximum - prediction;
+            return prediction + (upper & (upper >> 31));
         }
     }
 }

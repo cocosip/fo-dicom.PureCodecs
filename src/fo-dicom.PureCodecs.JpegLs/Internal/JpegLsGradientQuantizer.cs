@@ -51,9 +51,9 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         internal int Lookup(int gradient)
         {
             var index = gradient + _offset;
-            if (_fullRange) { return _gradients[index]; }
-            return (uint)index < (uint)_gradients.Length ? _gradients[index]
-                : _saturatedTails ? (gradient < 0 ? -4 : 4) : Quantize(gradient);
+            if ((uint)index < (uint)_gradients.Length) { return _gradients[index]; }
+            if (_fullRange) { throw new System.IndexOutOfRangeException(); }
+            return _saturatedTails ? (gradient < 0 ? -4 : 4) : Quantize(gradient);
         }
 
         private int Quantize(int gradient)

@@ -6,6 +6,34 @@ namespace FellowOakDicom.PureCodecs.Tests;
 public sealed class JpegLsCodingPrimitiveTests
 {
     [Fact]
+    public void Golomb_segment_reader_never_consumes_surrounding_bytes()
+    {
+        var bytes = new byte[] { 0xFF, JpegLsMarker.RST0, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 0xFF, JpegLsMarker.RST0 + 1 };
+        var reader = new JpegLsGolombCodeReader(new ArraySegment<byte>(bytes, 2, 8));
+        Assert.Equal(0x12345678, reader.ReadBits(31) << 1 | reader.ReadBit());
+        Assert.Equal(unchecked((int)0x9ABCDEF0), reader.ReadBits(31) << 1 | reader.ReadBit());
+        Assert.Throws<FellowOakDicom.Imaging.Codec.DicomCodecException>(() => reader.ReadBit());
+    }
+
+    [Fact]
+    public void Adaptive_Golomb_parameter_matches_search_across_abrupt_errors_and_resets()
+    {
+        var random = new Random(4385);
+        foreach (var reset in new[] { 3, 64, 255, 65535 })
+        {
+            var context = new JpegLsRegularContextState(1024);
+            for (var index = 0; index < 100_000; index++)
+            {
+                var expected = 0;
+                while (expected < 16 && ((long)context.N << expected) < context.A) { expected++; }
+                Assert.Equal(expected, context.GetGolombParameter());
+                var error = index % 256 < 128 ? 0 : random.Next(-32768, 32768);
+                context.Update(error, 0, reset);
+            }
+        }
+    }
+
+    [Fact]
     public void Regular_context_model_keeps_statistics_in_one_compact_allocation()
     {
         var traits = JpegLsTraits.CreateDefault(65535, 0, 64);

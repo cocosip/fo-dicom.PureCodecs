@@ -93,15 +93,21 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
         public byte[] ReadEntropyDataUntilNextMarker()
         {
+            return ReadEntropySegment().AsSpan().ToArray();
+        }
+
+        internal ArraySegment<byte> ReadEntropySegment()
+        {
             var start = _offset;
             while (_offset < _data.Length)
             {
-                if (_data[_offset] != 0xFF)
+                var prefix = Array.IndexOf(_data, (byte)0xFF, _offset);
+                if (prefix < 0)
                 {
-                    _offset++;
-                    continue;
+                    _offset = _data.Length;
+                    break;
                 }
-
+                _offset = prefix;
                 if (_offset + 1 >= _data.Length)
                 {
                     throw CreateException("JPEG-LS marker code is missing.");
@@ -131,9 +137,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                     continue;
                 }
 
-                var length = _offset - start;
-                var payload = new byte[length];
-                Buffer.BlockCopy(_data, start, payload, 0, length);
+                var payload = new ArraySegment<byte>(_data, start, _offset - start);
                 _offset = markerOffset - 1;
                 return payload;
             }

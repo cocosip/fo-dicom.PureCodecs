@@ -5,6 +5,65 @@ namespace FellowOakDicom.PureCodecs.Tests;
 
 public sealed class JpegLsScanCodecTests
 {
+    [Theory]
+    [InlineData(1, 0, JpegLsInterleaveMode.None)]
+    [InlineData(1, 2, JpegLsInterleaveMode.None)]
+    [InlineData(3, 0, JpegLsInterleaveMode.None)]
+    [InlineData(3, 2, JpegLsInterleaveMode.None)]
+    [InlineData(3, 0, JpegLsInterleaveMode.Line)]
+    [InlineData(3, 2, JpegLsInterleaveMode.Line)]
+    [InlineData(3, 0, JpegLsInterleaveMode.Sample)]
+    [InlineData(3, 2, JpegLsInterleaveMode.Sample)]
+    public void Reused_oversized_scratch_preserves_exact_output_and_untouched_tail(
+        int components, int near, JpegLsInterleaveMode mode)
+    {
+        const int width = 33;
+        var input = Enumerable.Range(0, width * 3 * components)
+            .Select(index => index % 17 < 12 ? 7 + index % components : (index * 997 & 65535)).ToArray();
+        var original = input.ToArray();
+        var codec = new JpegLsScanCodec(width, 3, components, 16, near, mode);
+        var encoded = codec.Encode(input);
+        Assert.Equal(original, input);
+        var expected = codec.Decode(encoded);
+        var scratch = Enumerable.Repeat(-123456, input.Length + 13).ToArray();
+        input.CopyTo(scratch, 0);
+        Assert.Equal(encoded, codec.Encode(scratch, ownsSamples: true));
+        Array.Fill(scratch, -123456);
+        codec.DecodeInto(encoded, scratch);
+        Assert.Equal(expected, scratch.Take(input.Length));
+        Assert.All(scratch.Skip(input.Length), value => Assert.Equal(-123456, value));
+
+        Assert.Throws<FellowOakDicom.Imaging.Codec.DicomCodecException>(() => codec.DecodeInto(Array.Empty<byte>(), scratch));
+        codec.DecodeInto(encoded, scratch);
+        Assert.Equal(expected, scratch.Take(input.Length));
+        Assert.Throws<FellowOakDicom.Imaging.Codec.DicomCodecException>(() => codec.DecodeInto(encoded, new int[input.Length - 1]));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void Frame_output_remains_owned_when_internal_scratch_is_reused(int near)
+    {
+        var frame = Enumerable.Range(0, 129 * 3).Select(index => (byte)(index * 37)).ToArray();
+        var original = frame.ToArray();
+        var pixels = FellowOakDicom.Imaging.DicomPixelData.Create(
+            TestSupport.DicomPixelDataFixtures.CreateMonochrome8(rows: 3, columns: 129, frame: frame));
+        var codec = new JpegLsFrameCodec();
+        var encoded = codec.EncodeFrame(pixels, frame, near, JpegLsInterleaveMode.None);
+        var decoded = codec.DecodeFrame(pixels, encoded);
+        var savedEncoded = encoded.ToArray();
+        var savedDecoded = decoded.ToArray();
+        for (var iteration = 0; iteration < 4; iteration++)
+        {
+            codec.EncodeFrame(pixels, Enumerable.Repeat((byte)(iteration * 51), frame.Length).ToArray(), near, JpegLsInterleaveMode.None);
+            codec.DecodeFrame(pixels, encoded);
+        }
+        Assert.Equal(original, frame);
+        Assert.Equal(savedEncoded, encoded);
+        Assert.Equal(savedDecoded, decoded);
+        Assert.Equal(frame.Length, decoded.Length);
+    }
+
     [Fact]
     public void Alternating_small_16_bit_profiles_do_not_allocate_a_full_gradient_range_per_frame()
     {

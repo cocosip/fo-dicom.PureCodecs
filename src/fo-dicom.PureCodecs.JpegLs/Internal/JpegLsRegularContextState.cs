@@ -5,6 +5,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 {
     internal struct JpegLsRegularContextState
     {
+        private int _parameter;
         internal JpegLsRegularContextState(int initialA, bool isRunContext = false)
         {
             A = initialA;
@@ -12,6 +13,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             C = 0;
             N = 1;
             IsRunContext = isRunContext;
+            _parameter = ComputeGolombParameter(initialA, 1);
         }
 
         public bool IsRunContext { get; }
@@ -27,7 +29,12 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int GetGolombParameter()
         {
-            return ComputeGolombParameter(A, N);
+            var parameter = _parameter;
+            if ((N << parameter) < A || (parameter != 0 && (N << (parameter - 1)) >= A))
+            {
+                _parameter = parameter = ComputeGolombParameter(A, N);
+            }
+            return parameter;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

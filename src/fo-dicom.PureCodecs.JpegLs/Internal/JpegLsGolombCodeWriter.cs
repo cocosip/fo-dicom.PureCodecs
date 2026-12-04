@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System;
+using System.Buffers.Binary;
 
 namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 {
@@ -35,26 +36,26 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             {
                 if (highBits + 1 + parameter <= 31)
                 {
-                    WriteBits((1 << parameter) | (mappedError & ((1 << parameter) - 1)), highBits + 1 + parameter);
+                    AppendBits((1 << parameter) | (mappedError & ((1 << parameter) - 1)), highBits + 1 + parameter);
                     return;
                 }
                 WriteUnary(highBits);
                 if (parameter > 0)
                 {
-                    WriteBits(mappedError & ((1 << parameter) - 1), parameter);
+                    AppendBits(mappedError & ((1 << parameter) - 1), parameter);
                 }
 
                 return;
             }
 
             WriteUnary(limit - quantizedBitsPerPixel - 1);
-            WriteBits((mappedError - 1) & ((1 << quantizedBitsPerPixel) - 1), quantizedBitsPerPixel);
+            AppendBits((mappedError - 1) & ((1 << quantizedBitsPerPixel) - 1), quantizedBitsPerPixel);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void WriteBit(int bit)
         {
-            WriteBits(bit & 1, 1);
+            AppendBits(bit & 1, 1);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -65,6 +66,12 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 throw new ArgumentOutOfRangeException(nameof(bitCount), "JPEG-LS bit count is out of range.");
             }
 
+            AppendBits(value, bitCount);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void AppendBits(int value, int bitCount)
+        {
             _pending = (_pending << bitCount) | ((uint)value & ((1u << bitCount) - 1));
             _pendingBits += bitCount;
             if (_pendingBits >= 32)
@@ -84,10 +91,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 if (!_stuffNext && ((inverted - 0x01010101u) & ~inverted & 0x80808080u) == 0)
                 {
                     EnsureCapacity(4);
-                    _bytes[_length] = (byte)(word >> 24);
-                    _bytes[_length + 1] = (byte)(word >> 16);
-                    _bytes[_length + 2] = (byte)(word >> 8);
-                    _bytes[_length + 3] = (byte)word;
+                    BinaryPrimitives.WriteUInt32BigEndian(_bytes.AsSpan(_length, 4), word);
                     _length += 4;
                     _pendingBits -= 32;
                 }
@@ -119,11 +123,11 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         {
             while (zeros > 31)
             {
-                WriteBits(0, 31);
+                AppendBits(0, 31);
                 zeros -= 31;
             }
-            WriteBits(0, zeros);
-            WriteBits(1, 1);
+            AppendBits(0, zeros);
+            AppendBits(1, 1);
         }
 
         public byte[] ToArray()

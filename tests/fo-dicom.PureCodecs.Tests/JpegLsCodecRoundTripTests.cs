@@ -49,13 +49,36 @@ public sealed class JpegLsCodecRoundTripTests
     {
         var values = Enumerable.Range(0, 63 * components)
             .Select(index => (index * 997 + index * index * 31) & ((1 << precision) - 1)).ToArray();
+        AssertMatchedEncoders(precision, near, components, 7, 9, values);
+    }
+
+    [Theory]
+    [InlineData(8, 0)]
+    [InlineData(8, 2)]
+    [InlineData(16, 0)]
+    [InlineData(16, 2)]
+    public void Runs_and_sample_packing_match_reference_at_vector_and_row_boundaries(int precision, int near)
+    {
+        foreach (ushort width in new ushort[] { 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 65, 129 })
+        {
+            var values = Enumerable.Range(0, width * 3).Select(index =>
+            {
+                var basis = 57 + (index / width) * 31;
+                return index % width % 37 < 33 ? basis + (index % 3 - 1) * near : (1 << precision) - 1 - basis;
+            }).ToArray();
+            AssertMatchedEncoders(precision, near, 1, 3, width, values);
+        }
+    }
+
+    private static void AssertMatchedEncoders(int precision, int near, int components, ushort rows, ushort columns, int[] values)
+    {
         var bytes = precision <= 8 ? values.Select(value => (byte)value).ToArray()
             : values.SelectMany(value => new[] { (byte)value, (byte)(value >> 8) }).ToArray();
         var dataset = components == 3
-            ? DicomPixelDataFixtures.CreateRgbInterleaved(rows: 7, columns: 9, frame: bytes)
+            ? DicomPixelDataFixtures.CreateRgbInterleaved(rows: rows, columns: columns, frame: bytes)
             : precision <= 8
-                ? DicomPixelDataFixtures.CreateMonochrome8(rows: 7, columns: 9, frame: bytes)
-                : DicomPixelDataFixtures.CreateMonochrome16(rows: 7, columns: 9, frame: bytes);
+                ? DicomPixelDataFixtures.CreateMonochrome8(rows: rows, columns: columns, frame: bytes)
+                : DicomPixelDataFixtures.CreateMonochrome16(rows: rows, columns: columns, frame: bytes);
         dataset.AddOrUpdate(DicomTag.BitsStored, (ushort)precision);
         dataset.AddOrUpdate(DicomTag.HighBit, (ushort)(precision - 1));
         var source = DicomPixelData.Create(dataset);

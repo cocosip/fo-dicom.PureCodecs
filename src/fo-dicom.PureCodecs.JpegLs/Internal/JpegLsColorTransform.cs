@@ -1,3 +1,4 @@
+using System;
 using FellowOakDicom.Imaging.Codec;
 
 namespace FellowOakDicom.PureCodecs.JpegLs.Internal
@@ -22,7 +23,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             }
         }
 
-        public static void ApplyInverse(int[] samples, byte transform, int bitsPerSample)
+        public static void ApplyInverse(Span<int> samples, byte transform, int bitsPerSample)
         {
             if (transform == 0)
             {
