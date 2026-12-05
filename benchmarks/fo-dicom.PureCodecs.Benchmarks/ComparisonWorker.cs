@@ -10,7 +10,6 @@ namespace FellowOakDicom.PureCodecs.Benchmarks;
 
 internal sealed class ComparisonWorker(string side, long mask, string directory) : IDisposable
 {
-    private static readonly DicomTransferSyntax RawSyntax = DicomTransferSyntax.ExplicitVRLittleEndian;
     private Process? _process;
     private Task<string>? _stderr;
     private int _starts;
@@ -65,6 +64,8 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
         }).SkipValidation().Build();
 
         var inputs = new Dictionary<string, DicomDataset>(StringComparer.Ordinal);
+        var manager = new Lazy<ITranscoderManager>(() =>
+            side == "pure" ? new PureTranscoderManager() : new Native.NativeTranscoderManager());
         while (Console.ReadLine() is { } line)
         {
             Response response;
@@ -77,7 +78,7 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
                     inputs.Add(request.Input, input);
                 }
 
-                response = Execute(side, request, input);
+                response = Execute(side, request, input, manager);
             }
             catch (Exception error)
             {
@@ -90,7 +91,7 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
         return 0;
     }
 
-    private static Response Execute(string side, Request request, DicomDataset input)
+    private static Response Execute(string side, Request request, DicomDataset input, Lazy<ITranscoderManager> manager)
     {
         var target = DicomTransferSyntax.Parse(request.Target);
         var source = input.InternalTransferSyntax;
@@ -98,7 +99,7 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
         var targetParams = Parameters(side, target, true, input);
         if (request.FrameTiming)
         {
-            return ExecuteJpegLsFrames(side, request, input, target, sourceParams, targetParams);
+            return ExecuteFrames(manager.Value, request, input, target, sourceParams, targetParams);
         }
         DicomDataset Invoke() => new DicomTranscoder(source, target, sourceParams, targetParams).Transcode(input);
 
@@ -113,32 +114,21 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
             return new Response(0, 0, null);
         }
 
-        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
-        var start = Stopwatch.GetTimestamp();
-        for (var index = 0; index < request.Runs; index++)
+        return Measure(request.Runs, request.Runs, null, count =>
         {
-            output = Invoke();
-        }
-
-        var elapsed = Stopwatch.GetElapsedTime(start);
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
-        GC.KeepAlive(output);
-        return new Response(elapsed.TotalMilliseconds / request.Runs, allocated / request.Runs, null);
+            for (var index = 0; index < count; index++)
+            {
+                GC.KeepAlive(Invoke());
+            }
+        });
     }
 
-    private static Response ExecuteJpegLsFrames(string side, Request request, DicomDataset input,
+    private static Response ExecuteFrames(ITranscoderManager manager, Request request, DicomDataset input,
         DicomTransferSyntax target, DicomCodecParams? sourceParams, DicomCodecParams? targetParams)
     {
         var encode = target.IsEncapsulated;
         var syntax = encode ? target : input.InternalTransferSyntax;
-        var lossless = syntax == DicomTransferSyntax.JPEGLSLossless;
-        if (!lossless && syntax != DicomTransferSyntax.JPEGLSNearLossless)
-        {
-            throw new ArgumentException("Frame timing currently supports JPEG-LS only.");
-        }
-        IDicomCodec codec = side == "pure"
-            ? lossless ? new JpegLs.DicomJpegLsLosslessCodec() : new JpegLs.DicomJpegLsNearLosslessCodec()
-            : lossless ? new Native.DicomJpegLsLosslessCodec() : new Native.DicomJpegLsNearLosslessCodec();
+        var codec = manager.GetCodec(syntax);
         var parameters = (encode ? targetParams : sourceParams) ?? codec.GetDefaultParameters();
         var source = DicomPixelData.Create(input);
         DicomPixelData CreateTarget()
@@ -182,28 +172,45 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
             }
         }
         if (request.Runs == 0) { return new Response(0, 0, null); }
-        var outputs = new DicomPixelData?[request.Runs];
-        for (var index = 0; index < outputs.Length; index++) { outputs[index] = CreateTarget(); }
-        var gen0 = GC.CollectionCount(0);
-        var gen1 = GC.CollectionCount(1);
-        var gen2 = GC.CollectionCount(2);
-        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
-        var start = Stopwatch.GetTimestamp();
-        for (var index = 0; index < outputs.Length; index++)
+        var outputs = new DicomPixelData?[Math.Min(64, request.Runs)];
+        return Measure(request.Runs, outputs.Length, count =>
         {
-            var output = outputs[index]!;
-            Invoke(output);
-            GC.KeepAlive(output);
-            outputs[index] = null;
+            for (var index = 0; index < count; index++) { outputs[index] = CreateTarget(); }
+        }, count =>
+        {
+            for (var index = 0; index < count; index++)
+            {
+                Invoke(outputs[index]!);
+                outputs[index] = null;
+            }
+        });
+    }
+
+    private static Response Measure(int runs, int blockSize, Action<int>? prepare, Action<int> invoke)
+    {
+        if (!Stopwatch.IsHighResolution) { throw new InvalidOperationException("High-resolution timer unavailable."); }
+        long ticks = 0, allocated = 0;
+        int gen0 = 0, gen1 = 0, gen2 = 0;
+        for (var remaining = runs; remaining > 0;)
+        {
+            var count = Math.Min(remaining, blockSize);
+            prepare?.Invoke(count);
+            var before0 = GC.CollectionCount(0);
+            var before1 = GC.CollectionCount(1);
+            var before2 = GC.CollectionCount(2);
+            var beforeBytes = GC.GetAllocatedBytesForCurrentThread();
+            var start = Stopwatch.GetTimestamp();
+            invoke(count);
+            ticks += Stopwatch.GetTimestamp() - start;
+            allocated += GC.GetAllocatedBytesForCurrentThread() - beforeBytes;
+            gen0 += GC.CollectionCount(0) - before0;
+            gen1 += GC.CollectionCount(1) - before1;
+            gen2 += GC.CollectionCount(2) - before2;
+            remaining -= count;
         }
-        var elapsed = Stopwatch.GetElapsedTime(start);
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
-        var collected0 = GC.CollectionCount(0) - gen0;
-        var collected1 = GC.CollectionCount(1) - gen1;
-        var collected2 = GC.CollectionCount(2) - gen2;
         using var process = Process.GetCurrentProcess();
-        return new Response(elapsed.TotalMilliseconds / request.Runs, allocated / request.Runs, null,
-            collected0, collected1, collected2, process.PeakWorkingSet64);
+        return new Response(ticks, allocated / runs, null, Stopwatch.Frequency,
+            gen0, gen1, gen2, process.PeakWorkingSet64);
     }
 
     private static DicomCodecParams? Parameters(string side, DicomTransferSyntax syntax, bool encode, DicomDataset input)
@@ -326,6 +333,6 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
     public void Dispose() => Stop();
 
     public sealed record Request(string Input, string Target, string? Output, int Runs, bool FrameTiming = false);
-    public sealed record Response(double Milliseconds, long AllocatedBytes, string? Error,
+    public sealed record Response(long ElapsedTicks, long AllocatedBytes, string? Error, long FrequencyHz = 0,
         int? Gen0 = null, int? Gen1 = null, int? Gen2 = null, long? PeakWorkingSetBytes = null);
 }

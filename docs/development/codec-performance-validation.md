@@ -14,9 +14,10 @@ and interoperability checks in the [verification baseline](verification-baseline
 The quick comparison adapts the `radicom-codecs` benchmark workflow and its
 [24-fixture corpus](../../benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/README.md).
 It uses two persistent isolated workers on the same logical CPU. Both sides
-use the public `DicomTranscoder` API. The reference worker uses the normally
+use the public `DicomTranscoder` API for qualification. The reference worker uses the normally
 restored `fo-dicom.Codecs` package and includes its C# wrapper and the native
-work behind it. One invocation validates the selected corpus with both
+work behind it for JPEG, JPEG-LS, JPEG 2000 and HTJ2K. The official RLE
+implementation is managed C#. One invocation validates the selected corpus with both
 workers, then reuses those workers and their cached inputs for qualified
 timings. It warms up each batch and alternates starting sides. File I/O,
 process startup, IPC, and comparisons are outside the timed interval.
@@ -31,6 +32,7 @@ to formal acceptance. Quick triage may target any syntax.
 
 ```powershell
 dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
+dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --frame-timing --format jpeg_process2_4 --case mono12-smooth
 dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --format jpeg_process2_4 --case mono12-smooth
 dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --format jpeg_process2_4 --case mono12-smooth --runs 15 --reference-first
 dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --verify-only
@@ -40,7 +42,7 @@ Omit `--format` to cover all twelve syntaxes in the same process run. By
 default the runner takes one representative original image and the smallest
 supplied compressed fixture per syntax. Use `--full` for all curated inputs
 or `--case` to select a specific input from the full matrix. `--runs` sets
-operations per batch (default three). `--cpu` selects a logical CPU (default 4
+the initial operation count per batch (default three). `--cpu` selects a logical CPU (default 4
 when available). `--output` selects a new or empty report directory. The
 default is a unique directory under `artifacts/codec-comparison/`.
 
@@ -48,7 +50,10 @@ Original native fixtures exercise both encoders and both decoders on each
 encoder's output. Compressed fixtures exercise both decoders on the same
 original frame. Reports retain generated DICOM, pixel layouts, per-frame
 lengths and SHA-256, the first differing byte, and ordered timing batches.
-Encapsulated output reports include the DICOM fragment lengths. JPEG 2000
+Each worker reads the same input file for a pair. The report records its SHA-256.
+The runner also compares the basic offset tables and fragment lengths of
+encapsulated outputs and the complete native Pixel Data element value,
+including padding, for each decode pair. JPEG 2000
 and HTJ2K also report structural EOC, trailing bytes, and hashes with and
 without main-header COM markers. For an identical encoded payload and
 matching layout, the second source still goes through correctness checks and
@@ -96,7 +101,7 @@ Build the standalone benchmark once, then run independent process rounds:
 
 ```powershell
 dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
-.\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_baseline,jpeg_process2_4,jpeg_lossless_14,jpeg_lossless_sv1 -Rounds 3 -Runs 63 -Output artifacts/codec-comparison/jpeg-paired
+.\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_baseline,jpeg_process2_4,jpeg_lossless_14,jpeg_lossless_sv1 -FrameTiming -Rounds 3 -Runs 63 -Output artifacts/codec-comparison/jpeg-paired
 ```
 
 Omit `-Cpu` to select the second-last available logical CPU. The script
@@ -106,13 +111,27 @@ ordered timing batches. It reports operation-weighted encode means, decode
 medians, allocation, GC and process peak working set. Validation failures,
 missing rounds and required retests prevent a successful exit.
 
-For JPEG-LS, `-FrameTiming` additionally times public `IDicomCodec` calls after
+For all twelve syntaxes, `-FrameTiming` times public `IDicomCodec` calls after
 complete DICOM qualification. Each batch checks direct-codec warm output
 against its worker's transcoder output. Destination wrappers are prepared
 outside timing; codec allocation, copies, packing and color conversion remain
-inside. The standalone `--frame-timing` option requires a JPEG-LS format.
-Without it, comparisons time `DicomTranscoder` on both sides. Label the
-boundary explicitly; do not substitute one boundary for another's acceptance.
+inside. The standalone equivalent is `--frame-timing`. Without it, comparisons
+time `DicomTranscoder` on both sides. One operation processes all frames in
+the dataset at either boundary. Native-reference frame timing includes the
+official C# wrapper and its transition into the C/C++ implementation.
+
+Both workers use the Windows high-resolution performance counter through
+`Stopwatch.GetTimestamp()`. Each accepted series contains two pairs in reverse
+order with equal operation counts across all four batches. If a batch takes
+less than 100 ms of timed work, the runner retains the attempt in
+`calibration.jsonl`, increases the count for both workers and repeats.
+The 100,000-operation ceiling produces an error if the duration is still too
+short. Frame timing prepares at most 64 fresh destinations at a time and
+sums the timed blocks. Each row of `batches.jsonl` gives the unrounded
+counter delta, frequency and actual run count. Recompute milliseconds per
+operation as `1000 * ElapsedTicks / FrequencyHz / Runs`. Calibration rows
+are excluded from the ratios. Independent process rounds and retests still
+apply to scheduling, GC and frequency variability.
 
 ## Order of Work
 

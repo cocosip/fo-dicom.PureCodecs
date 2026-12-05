@@ -6,7 +6,8 @@ using FellowOakDicom.IO.Buffer;
 
 namespace FellowOakDicom.PureCodecs.Benchmarks;
 
-internal sealed record ProbeImage(ProbeImage.PixelLayout Layout, byte[][] Frames, long[]? FragmentLengths = null)
+internal sealed record ProbeImage(ProbeImage.PixelLayout Layout, byte[][] Frames, long[]? FragmentLengths = null,
+    uint[]? OffsetTable = null, byte[]? NativePixelData = null)
 {
     public static ProbeImage Read(string path, DicomTransferSyntax syntax)
     {
@@ -17,12 +18,13 @@ internal sealed record ProbeImage(ProbeImage.PixelLayout Layout, byte[][] Frames
         }
 
         var pixel = DicomPixelData.Create(file.Dataset);
+        var fragments = syntax.IsEncapsulated ? file.Dataset.GetDicomItem<DicomFragmentSequence>(DicomTag.PixelData) : null;
         return new ProbeImage(new PixelLayout(pixel.Width, pixel.Height, pixel.SamplesPerPixel, pixel.BitsAllocated,
             pixel.BitsStored, pixel.HighBit, pixel.PixelRepresentation, pixel.PhotometricInterpretation.Value,
             pixel.SamplesPerPixel > 1 ? pixel.PlanarConfiguration : null), Enumerable.Range(0, pixel.NumberOfFrames)
-                .Select(index => pixel.GetFrame(index).Data).ToArray(), syntax.IsEncapsulated
-                    ? file.Dataset.GetDicomItem<DicomFragmentSequence>(DicomTag.PixelData).Fragments.Select(fragment => fragment.Size).ToArray()
-                    : null);
+                .Select(index => pixel.GetFrame(index).Data).ToArray(),
+            fragments?.Fragments.Select(fragment => fragment.Size).ToArray(), fragments?.OffsetTable.ToArray(),
+            syntax.IsEncapsulated ? null : file.Dataset.GetDicomItem<DicomElement>(DicomTag.PixelData).Buffer.Data);
     }
 
     public static void CheckEncodeLayout(ProbeImage source, ProbeImage output)
@@ -43,12 +45,14 @@ internal sealed record ProbeImage(ProbeImage.PixelLayout Layout, byte[][] Frames
     public static FrameDifference[] CompareBytes(ProbeImage pure, ProbeImage reference)
     {
         CheckGeometry(pure, reference);
-        return pure.Frames.Zip(reference.Frames, (a, b) =>
-        {
-            var mismatch = a.AsSpan(0, Math.Min(a.Length, b.Length)).CommonPrefixLength(b);
-            return new FrameDifference(a.Length, b.Length, Convert.ToHexString(SHA256.HashData(a)),
-                Convert.ToHexString(SHA256.HashData(b)), mismatch == a.Length && mismatch == b.Length ? null : mismatch);
-        }).ToArray();
+        return pure.Frames.Zip(reference.Frames, CompareBytes).ToArray();
+    }
+
+    public static FrameDifference CompareBytes(byte[] a, byte[] b)
+    {
+        var mismatch = a.AsSpan().CommonPrefixLength(b);
+        return new FrameDifference(a.Length, b.Length, Convert.ToHexString(SHA256.HashData(a)),
+            Convert.ToHexString(SHA256.HashData(b)), mismatch == a.Length && mismatch == b.Length ? null : mismatch);
     }
 
     public static int CheckDecoded(ProbeImage pure, ProbeImage reference, ProbeImage? source, DicomTransferSyntax syntax)

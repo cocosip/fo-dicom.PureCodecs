@@ -51,7 +51,7 @@ function Get-Median($Values) {
 Push-Location $repo
 try {
     [pscustomobject]@{
-        Cpu = $Cpu; Rounds = $Rounds; RunsPerBatch = $Runs
+        Cpu = $Cpu; Rounds = $Rounds; MinimumRunsPerBatch = $Runs
         Architecture = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
         TieredCompilation = $env:DOTNET_TieredCompilation
         PowerPlan = (powercfg /getactivescheme | Out-String).Trim()

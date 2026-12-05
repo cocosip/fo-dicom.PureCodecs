@@ -26,6 +26,32 @@ Every syntax requires exact cross-implementation encoded frame payloads and exac
 same-stream decoded Pixel Data. Any mismatch fails, including lossy syntaxes.
 Lossy reconstruction error relative to the original source is a separate check.
 
+### Calibrated Benchmark Verification
+
+On 2026-12-05 the Release comparator ran all 59 profiles with
+`--compare --full --verify-only --frame-timing`. Both workers used the
+same original DICOM for each decode pair. Across the corpus, 40/53 compared
+encoded frames and 104/117 compared same-stream decoded frames matched
+byte for byte. The runner also checked complete native Pixel Data values and
+encapsulation boundaries. Direct-codec outputs were checked against each
+worker's public transcoder for qualified operations. Overall 46/59 profiles
+passed. The 13 failed profiles belong to JPEG-LS, classic JPEG 2000 and HTJ2K.
+Per-stream evidence is in `artifacts/codec-comparison/calibrated-full-final/`.
+
+The JPEG Extended frame timing smoke run used `Invoke-CodecComparison.ps1
+-Format jpeg_process2_4 -FrameTiming -Rounds 3 -Runs 10`. All 84 accepted
+batches had equal counts within their paired series, and their counter
+deltas reproduced the reported times (100.0044 to 229.5419 ms per batch,
+10 MHz counter). Across seven operations, three screened `ok`, two `slow`
+and two `retest`. The two slow results were same-stream decodes of
+`mono8-flat` and `rgb8-odd`. Evidence is in
+`artifacts/codec-comparison/calibrated-jpeg-extended/`.
+The dataset-boundary JPEG-LS `mono8-tiny` smoke started at `--runs 1`
+and reached 2,048 encode and 3,707 decode operations per accepted batch
+in `artifacts/codec-comparison/calibrated-tiny-final/`.
+The full timing table below predates duration calibration. Full calibrated
+performance acceptance remains open.
+
 ### Full Benchmark Run
 
 Verified on 2026-12-04, Windows x64 / .NET 10, using the unchanged 24-file

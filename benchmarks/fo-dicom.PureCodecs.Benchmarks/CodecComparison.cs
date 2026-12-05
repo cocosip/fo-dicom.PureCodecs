@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using FellowOakDicom;
 using FellowOakDicom.Imaging;
@@ -55,6 +55,7 @@ internal static class CodecComparison
             Directory.CreateDirectory(options.Output);
             await using var report = File.CreateText(Path.Combine(options.Output, "comparison.jsonl"));
             await using var batches = File.CreateText(Path.Combine(options.Output, "batches.jsonl"));
+            await using var calibration = File.CreateText(Path.Combine(options.Output, "calibration.jsonl"));
             using var pure = new ComparisonWorker("pure", mask, options.Output);
             using var reference = new ComparisonWorker("reference", mask, options.Output);
             var first = options.ReferenceFirst ? reference : pure;
@@ -86,25 +87,34 @@ internal static class CodecComparison
                     }
                     var raw = format.Syntax.IsLossy || format.Syntax == DicomTransferSyntax.JPEGLSLossless
                         ? source.InRgb() : source;
+                    await RecordInputAsync(entry.Path, "encode");
                     var (a, b) = await PairAsync(entry.Path, format.Syntax, "encode", prefix);
+                    if (a is null || b is null)
+                    {
+                        if (a is not null) { await DecodeAsync(a, "pure-stream", raw); }
+                        if (b is not null) { await DecodeAsync(b, "reference-stream", raw); }
+                        continue;
+                    }
                     var encodedPure = ProbeImage.Read(a, format.Syntax);
                     var encodedReference = ProbeImage.Read(b, format.Syntax);
                     var bytes = ProbeImage.CompareBytes(encodedPure, encodedReference);
                     await report.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Binary = bytes,
                         PureLayout = encodedPure.Layout, ReferenceLayout = encodedReference.Layout,
-                        PureFragments = encodedPure.FragmentLengths, ReferenceFragments = encodedReference.FragmentLengths }));
-                    if (bytes.Any(frame => frame.FirstDifference.HasValue))
+                        PureFragments = encodedPure.FragmentLengths, ReferenceFragments = encodedReference.FragmentLengths,
+                        PureOffsets = encodedPure.OffsetTable, ReferenceOffsets = encodedReference.OffsetTable }));
+                    var sameEncapsulation = encodedPure.FragmentLengths!.SequenceEqual(encodedReference.FragmentLengths!)
+                        && encodedPure.OffsetTable!.SequenceEqual(encodedReference.OffsetTable!);
+                    if (bytes.Any(frame => frame.FirstDifference.HasValue) || !sameEncapsulation)
                     {
-                        await ReportFailureAsync("encode-binary", new InvalidDataException("Encoders produced different original frame bytes."));
+                        await ReportFailureAsync("encode-binary", new InvalidDataException("Encoded frame bytes, fragment boundaries or basic offsets differ."));
                     }
+                    var pureDecoded = await DecodeAsync(a, "pure-stream", raw, encodedPure);
+                    var referenceDecoded = await DecodeAsync(b, "reference-stream", raw, encodedReference, measure: bytes.Any(frame => frame.FirstDifference.HasValue)
+                        || encodedPure.Layout != encodedReference.Layout);
                     ProbeImage.CheckEncodeLayout(source, encodedPure);
                     ProbeImage.CheckEncodeLayout(source, encodedReference);
                     var encodedPureLengths = await CheckCodestreamAsync(encodedPure, "pure", generated: true);
                     var encodedReferenceLengths = await CheckCodestreamAsync(encodedReference, "reference", generated: true);
-
-                    var pureDecoded = await DecodeAsync(a, "pure-stream", raw, encodedPure);
-                    var referenceDecoded = await DecodeAsync(b, "reference-stream", raw, encodedReference, measure: bytes.Any(frame => frame.FirstDifference.HasValue)
-                        || encodedPure.Layout != encodedReference.Layout);
                     if (pureDecoded is not null && referenceDecoded is not null
                         && format.Syntax.IsLossy && format.Syntax != DicomTransferSyntax.JPEGLSNearLossless)
                     {
@@ -131,7 +141,7 @@ internal static class CodecComparison
                     }
                 }
 
-                async Task<ProbeImage> DecodeCoreAsync(string input, string stream, ProbeImage? original, ProbeImage? encoded, bool measure)
+                async Task<ProbeImage?> DecodeCoreAsync(string input, string stream, ProbeImage? original, ProbeImage? encoded, bool measure)
                 {
                     encoded ??= ProbeImage.Read(input, format.Syntax);
                     if (stream == "fixture")
@@ -139,25 +149,28 @@ internal static class CodecComparison
                         await CheckCodestreamAsync(encoded, stream, generated: false);
                     }
 
+                    await RecordInputAsync(input, stream);
                     var (a, b) = await PairAsync(input, RawSyntax, $"decode-{stream}", $"{prefix}-{stream}-raw");
+                    if (a is null || b is null) { return null; }
                     var decodedPure = ProbeImage.Read(a, RawSyntax);
                     var decodedReference = ProbeImage.Read(b, RawSyntax);
                     var decodedBytes = ProbeImage.CompareBytes(decodedPure, decodedReference);
+                    var nativeBytes = ProbeImage.CompareBytes(decodedPure.NativePixelData!, decodedReference.NativePixelData!);
                     await report.WriteLineAsync(JsonSerializer.Serialize(new
                     {
-                        entry.Name, Format = format.Name, Stream = stream, DecodedBinary = decodedBytes,
+                        entry.Name, Format = format.Name, Stream = stream, DecodedBinary = decodedBytes, NativePixelData = nativeBytes,
                         PureLayout = decodedPure.Layout, ReferenceLayout = decodedReference.Layout
                     }));
                     try
                     {
                         ProbeImage.CheckGeometry(encoded, decodedPure);
                         var difference = ProbeImage.CheckDecoded(decodedPure, decodedReference, original, format.Syntax);
-                        if (decodedBytes.Any(frame => frame.FirstDifference.HasValue))
+                        if (nativeBytes.FirstDifference.HasValue || decodedBytes.Any(frame => frame.FirstDifference.HasValue))
                         {
-                            throw new InvalidDataException("Decoders produced different native frame bytes on the same input.");
+                            throw new InvalidDataException("Decoders produced different Pixel Data bytes on the same input.");
                         }
                         await report.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Stream = stream, SameStreamMaximumDifference = difference }));
-                        if (measure) { ScheduleTiming(input, RawSyntax, $"decode-{stream}", null); }
+                        if (measure) { ScheduleTiming(input, RawSyntax, $"decode-{stream}", true); }
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
@@ -165,6 +178,13 @@ internal static class CodecComparison
                     }
 
                     return decodedReference;
+                }
+
+                async Task RecordInputAsync(string input, string stream)
+                {
+                    using var file = File.OpenRead(input);
+                    await report.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Stream = stream,
+                        InputFile = Path.GetFileName(input), InputFileSha256 = Convert.ToHexString(SHA256.HashData(file)) }));
                 }
 
                 async Task<int[]> CheckCodestreamAsync(ProbeImage encoded, string stream, bool generated)
@@ -200,33 +220,31 @@ internal static class CodecComparison
                     }
                 }
 
-                async Task<(string Pure, string Reference)> PairAsync(string input, DicomTransferSyntax target, string operation, string stem)
+                async Task<(string? Pure, string? Reference)> PairAsync(string input, DicomTransferSyntax target, string operation, string stem)
                 {
-                    var errors = new List<Exception>();
-                    await RequestAsync(first);
-                    await RequestAsync(second);
+                    var firstPath = await RequestAsync(first);
+                    var secondPath = await RequestAsync(second);
+                    var paths = first.Side == "pure" ? (firstPath, secondPath) : (secondPath, firstPath);
                     (first, second) = (second, first);
-                    if (errors.Count != 0)
-                    {
-                        throw new AggregateException($"Both workers attempted {operation}.", errors);
-                    }
-                    return ($"{stem}-pure.dcm", $"{stem}-reference.dcm");
+                    return paths;
 
-                    async Task RequestAsync(ComparisonWorker worker)
+                    async Task<string?> RequestAsync(ComparisonWorker worker)
                     {
                         try
                         {
-                            await worker.SendAsync(new ComparisonWorker.Request(input, target.UID.UID,
-                                $"{stem}-{worker.Side}.dcm", 0), operation);
+                            var path = $"{stem}-{worker.Side}.dcm";
+                            await worker.SendAsync(new ComparisonWorker.Request(input, target.UID.UID, path, 0), operation);
+                            return path;
                         }
                         catch (Exception error) when (error is not OperationCanceledException)
                         {
-                            errors.Add(error);
+                            await ReportFailureAsync(operation, error);
+                            return null;
                         }
                     }
                 }
 
-                void ScheduleTiming(string input, DicomTransferSyntax target, string operation, bool? binaryEqual)
+                void ScheduleTiming(string input, DicomTransferSyntax target, string operation, bool binaryEqual)
                 {
                     qualified.Add(async () =>
                     {
@@ -270,22 +288,44 @@ internal static class CodecComparison
                     await report.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Operation = operation, Error = error.Message }));
                 }
 
-                async Task TimeAsync(string input, DicomTransferSyntax target, string operation, bool? binaryEqual)
+                async Task TimeAsync(string input, DicomTransferSyntax target, string operation, bool binaryEqual)
                 {
-                    var samples = new Dictionary<string, List<double>> { ["pure"] = [], ["reference"] = [] };
                     var limit = format.Syntax == DicomTransferSyntax.RLELossless ? 1.00 : NonRleTimeLimit;
-                    var pairs = new List<double>();
                     var batchSize = options.Runs;
-                    for (var round = 0; round < 2; round++)
+                    const double minimumMs = 100;
+                    const int maxRuns = 100_000;
+                    var samples = new List<(string Side, double TotalMs, string Evidence)>();
+                    while (true)
                     {
+                        samples.Clear();
                         await BatchAsync(first);
                         await BatchAsync(second);
-                        pairs.Add(samples["pure"][^1] / samples["reference"][^1]);
-                        (first, second) = (second, first);
+                        if (samples.Min(s => s.TotalMs) >= minimumMs)
+                        {
+                            await BatchAsync(second);
+                            await BatchAsync(first);
+                        }
+                        var shortest = samples.Min(s => s.TotalMs);
+                        var accepted = shortest >= minimumMs;
+                        foreach (var sample in samples)
+                        {
+                            await (accepted ? batches : calibration).WriteLineAsync(sample.Evidence);
+                        }
+                        if (accepted) { break; }
+                        if (batchSize >= maxRuns)
+                        {
+                            throw new InvalidOperationException($"Timed batches below {minimumMs} ms at {batchSize} operations.");
+                        }
+                        // Leave headroom for tiering and cache effects on the repeated measurement.
+                        var growth = Math.Clamp(1.5 * minimumMs / shortest, 2, 32);
+                        batchSize = (int)Math.Min(maxRuns, Math.Ceiling(batchSize * growth));
                     }
 
-                    var pureMs = samples["pure"].Average();
-                    var referenceMs = samples["reference"].Average();
+                    var pure = samples.Where(s => s.Side == "pure").Select(s => s.TotalMs / batchSize).ToArray();
+                    var reference = samples.Where(s => s.Side == "reference").Select(s => s.TotalMs / batchSize).ToArray();
+                    var pairs = pure.Zip(reference, (a, b) => a / b).ToArray();
+                    var pureMs = pure.Average();
+                    var referenceMs = reference.Average();
                     var ratio = pureMs / referenceMs;
                     var status = pairs.Min() <= limit && pairs.Max() > limit ? "retest"
                         : ratio > limit ? "slow" : ratio >= limit * 0.97 ? "retest" : "ok";
@@ -297,11 +337,13 @@ internal static class CodecComparison
                     async Task BatchAsync(ComparisonWorker worker)
                     {
                         var response = await worker.SendAsync(new ComparisonWorker.Request(input, target.UID.UID, null, batchSize, options.FrameTiming), operation);
-                        samples[worker.Side].Add(response.Milliseconds);
-                        await batches.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Operation = operation,
-                            Worker = worker.Side, Mask = mask.ToString("X", CultureInfo.InvariantCulture), Runs = batchSize, response.Milliseconds,
+                        var totalMs = response.ElapsedTicks * 1000.0 / response.FrequencyHz;
+                        var evidence = JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Operation = operation,
+                            Worker = worker.Side, Mask = mask.ToString("X", CultureInfo.InvariantCulture), Runs = batchSize,
+                            response.ElapsedTicks, response.FrequencyHz, Milliseconds = totalMs / batchSize,
                             response.AllocatedBytes, response.Gen0, response.Gen1, response.Gen2, response.PeakWorkingSetBytes,
-                            Boundary = options.FrameTiming ? "IDicomCodec" : "DicomTranscoder" }));
+                            Boundary = options.FrameTiming ? "IDicomCodec" : "DicomTranscoder" });
+                        samples.Add((worker.Side, totalMs, evidence));
                     }
                 }
             }
@@ -386,15 +428,11 @@ internal static class CodecComparison
                 string Next() => index + 1 < args.Length ? args[++index] : throw new ArgumentException($"Missing value for {args[index]}.");
             }
 
-            if (runs < 1 || (format is not null && !Formats.Any(candidate => candidate.Name == format)))
+            if (runs is < 1 or > 100_000 || (format is not null && !Formats.Any(candidate => candidate.Name == format)))
             {
-                throw new ArgumentException("Use a positive run count and a supported format name.");
+                throw new ArgumentException("Use 1 to 100000 runs and a supported format name.");
             }
 
-            if (frameTiming && format is not ("jpegls_lossless" or "jpegls_near_lossless"))
-            {
-                throw new ArgumentException("Use --frame-timing with a JPEG-LS --format.");
-            }
             return new Options(format, sample, verifyOnly ? 0 : runs, cpu, Path.GetFullPath(output), referenceFirst, full, frameTiming);
         }
     }
