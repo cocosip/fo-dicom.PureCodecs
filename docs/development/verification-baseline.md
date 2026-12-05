@@ -8,6 +8,25 @@ in `artifacts`, rather than adding dated reports or experiment diaries.
 
 ## Current Status
 
+The stored-frame comparison uses 25 binary frames extracted from 24 frozen
+DICOM files. On Windows x64 the Release `--compare --verify-only` run covered
+all twelve syntaxes and 136 frame/syntax cases. All stored frames matched the
+source DICOM. 73 cases passed and 63 failed compatibility checks. The runner
+verified 195 qualified operations at the frame API. See
+`artifacts/codec-comparison/all-syntax-stored-frames/comparison.jsonl`.
+Baseline and Extended both qualified packed YBR_FULL_422.
+
+For Extended `mono12-detail`, seven reversed-start rounds at 1,024 operations
+per batch measured Pure/reference decode ratios of 1.360 and 1.403 on the
+Pure and reference streams. Three additional rounds using the stored-frame
+benchmark measured 1.504 and 1.351. Windows Stopwatch and direct QPC both
+reported 10 MHz. All 100,000 Stopwatch reads fell between their surrounding
+QPC reads. Reproduce the fixed-frame timings with:
+
+```powershell
+.\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_process2_4 -Case mono12-detail -Cpu 4 -ReferenceFirst -Rounds 3 -Runs 1024 -Output artifacts/codec-comparison/jpeg-stored-frame-repeat
+```
+
 - Package: `FoDicom.PureCodecs`, version `0.5.2`, one NuGet package containing
   five managed `lib/netstandard2.0` assemblies and no native/runtime assets.
 - Production targets `netstandard2.0` only and executes pure C#, without

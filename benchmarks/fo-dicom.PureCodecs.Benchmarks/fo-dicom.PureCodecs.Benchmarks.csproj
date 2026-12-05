@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <Content Include="ComparisonFixtures\*.dcm" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="ComparisonFixtures\Frames\*.frame" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\..\src\fo-dicom.PureCodecs\fo-dicom.PureCodecs.csproj" />
     <ProjectReference Include="..\..\src\fo-dicom.PureCodecs.Jpeg\fo-dicom.PureCodecs.Jpeg.csproj" />
     <ProjectReference Include="..\..\src\fo-dicom.PureCodecs.Jpeg2000\fo-dicom.PureCodecs.Jpeg2000.csproj" />

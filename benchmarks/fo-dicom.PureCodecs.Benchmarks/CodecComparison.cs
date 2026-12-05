@@ -13,20 +13,18 @@ internal static class CodecComparison
     private static readonly DicomTransferSyntax RawSyntax = DicomTransferSyntax.ExplicitVRLittleEndian;
     private static readonly Format[] Formats =
     [
-        new("rle", DicomTransferSyntax.RLELossless, "mono8-tiny mono16-signed rgb8-odd palette8"),
-        new("jpeg_baseline", DicomTransferSyntax.JPEGProcess1, "rgb8-odd mono8-flat ybr422"),
-        new("jpeg_process2_4", DicomTransferSyntax.JPEGProcess2_4, "mono12-smooth mono8-flat rgb8-odd"),
-        new("jpeg_lossless_14", DicomTransferSyntax.JPEGProcess14, "mono16-signed rgb8-odd"),
-        new("jpeg_lossless_sv1", DicomTransferSyntax.JPEGProcess14SV1, "mono16-signed mono12-smooth rgb8-odd"),
-        new("jpegls_lossless", DicomTransferSyntax.JPEGLSLossless,
-            "mono8-tiny mono8-flat mono10-inverted mono12-smooth mono12-detail mono14 mono16-signed mono16-unsigned ybr422 rgb8-odd palette8"),
-        new("jpegls_near_lossless", DicomTransferSyntax.JPEGLSNearLossless,
-            "mono8-tiny mono8-flat mono10-inverted mono12-smooth mono12-detail mono14 mono16-signed mono16-unsigned ybr422 rgb8-odd"),
-        new("j2k_lossless", DicomTransferSyntax.JPEG2000Lossless, "mono12-detail mono14 palette8"),
-        new("j2k_lossy", DicomTransferSyntax.JPEG2000Lossy, "mono12-smooth rgb8-odd"),
-        new("htj2k_lossless", DicomTransferSyntax.HTJ2KLossless, "mono12-smooth rgb8-odd"),
-        new("htj2k_lossless_rpcl", DicomTransferSyntax.HTJ2KLosslessRPCL, "mono12-detail"),
-        new("htj2k_lossy", DicomTransferSyntax.HTJ2K, "mono12-smooth rgb8-odd")
+        new("rle", DicomTransferSyntax.RLELossless),
+        new("jpeg_baseline", DicomTransferSyntax.JPEGProcess1),
+        new("jpeg_process2_4", DicomTransferSyntax.JPEGProcess2_4),
+        new("jpeg_lossless_14", DicomTransferSyntax.JPEGProcess14),
+        new("jpeg_lossless_sv1", DicomTransferSyntax.JPEGProcess14SV1),
+        new("jpegls_lossless", DicomTransferSyntax.JPEGLSLossless),
+        new("jpegls_near_lossless", DicomTransferSyntax.JPEGLSNearLossless),
+        new("j2k_lossless", DicomTransferSyntax.JPEG2000Lossless),
+        new("j2k_lossy", DicomTransferSyntax.JPEG2000Lossy),
+        new("htj2k_lossless", DicomTransferSyntax.HTJ2KLossless),
+        new("htj2k_lossless_rpcl", DicomTransferSyntax.HTJ2KLosslessRPCL),
+        new("htj2k_lossy", DicomTransferSyntax.HTJ2K)
     ];
 
     public static async Task<int> RunAsync(string[] args)
@@ -41,18 +39,17 @@ internal static class CodecComparison
             var options = Options.Parse(args[1..]);
             var mask = ComparisonWorker.Pin(options.Cpu);
             new DicomSetupBuilder().RegisterServices(services => services.AddFellowOakDicom()).SkipValidation().Build();
-            var selected = Select(options).ToArray();
-            if (selected.Length == 0)
-            {
-                throw new ArgumentException("No matching comparison cases.");
-            }
-
             if (Directory.Exists(options.Output) && Directory.EnumerateFileSystemEntries(options.Output).Any())
             {
                 throw new IOException($"Output directory is occupied: {options.Output}");
             }
 
             Directory.CreateDirectory(options.Output);
+            var selected = Select(options).ToArray();
+            if (selected.Length == 0)
+            {
+                throw new ArgumentException("No matching comparison cases.");
+            }
             await using var report = File.CreateText(Path.Combine(options.Output, "comparison.jsonl"));
             await using var batches = File.CreateText(Path.Combine(options.Output, "batches.jsonl"));
             await using var calibration = File.CreateText(Path.Combine(options.Output, "calibration.jsonl"));
@@ -63,11 +60,13 @@ internal static class CodecComparison
             var problems = 0;
             var timings = new List<Func<Task>>();
             var rawImages = new Dictionary<string, ProbeImage>(StringComparer.Ordinal);
+            var frameDirectory = Directory.CreateDirectory(Path.Combine(options.Output, "frames")).FullName;
             Console.WriteLine($"{selected.Length} cases on logical CPU {System.Numerics.BitOperations.TrailingZeroCount((ulong)mask)}; {options.Output}");
             Console.WriteLine("case\tformat\toperation\tpure_ms\treference_ms\tratio\tstatus");
             foreach (var entry in selected)
             {
                 var format = entry.Format;
+                var frameTiming = options.FrameTiming;
                 var prefix = Path.Combine(options.Output, $"{entry.Name}-{format.Name}");
                 var qualified = new List<Func<Task>>();
                 var failed = false;
@@ -87,7 +86,7 @@ internal static class CodecComparison
                     }
                     var raw = format.Syntax.IsLossy || format.Syntax == DicomTransferSyntax.JPEGLSLossless
                         ? source.InRgb() : source;
-                    await RecordInputAsync(entry.Path, "encode");
+                    await RecordInputAsync(entry.Path, "encode", source);
                     var (a, b) = await PairAsync(entry.Path, format.Syntax, "encode", prefix);
                     if (a is null || b is null)
                     {
@@ -109,8 +108,7 @@ internal static class CodecComparison
                         await ReportFailureAsync("encode-binary", new InvalidDataException("Encoded frame bytes, fragment boundaries or basic offsets differ."));
                     }
                     var pureDecoded = await DecodeAsync(a, "pure-stream", raw, encodedPure);
-                    var referenceDecoded = await DecodeAsync(b, "reference-stream", raw, encodedReference, measure: bytes.Any(frame => frame.FirstDifference.HasValue)
-                        || encodedPure.Layout != encodedReference.Layout);
+                    var referenceDecoded = await DecodeAsync(b, "reference-stream", raw, encodedReference);
                     ProbeImage.CheckEncodeLayout(source, encodedPure);
                     ProbeImage.CheckEncodeLayout(source, encodedReference);
                     var encodedPureLengths = await CheckCodestreamAsync(encodedPure, "pure", generated: true);
@@ -128,11 +126,11 @@ internal static class CodecComparison
                     await ReportFailureAsync("validation", error);
                 }
 
-                async Task<ProbeImage?> DecodeAsync(string input, string stream, ProbeImage? original, ProbeImage? encoded = null, bool measure = true)
+                async Task<ProbeImage?> DecodeAsync(string input, string stream, ProbeImage? original, ProbeImage? encoded = null)
                 {
                     try
                     {
-                        return await DecodeCoreAsync(input, stream, original, encoded, measure);
+                        return await DecodeCoreAsync(input, stream, original, encoded);
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
@@ -141,7 +139,7 @@ internal static class CodecComparison
                     }
                 }
 
-                async Task<ProbeImage?> DecodeCoreAsync(string input, string stream, ProbeImage? original, ProbeImage? encoded, bool measure)
+                async Task<ProbeImage?> DecodeCoreAsync(string input, string stream, ProbeImage? original, ProbeImage? encoded)
                 {
                     encoded ??= ProbeImage.Read(input, format.Syntax);
                     if (stream == "fixture")
@@ -149,7 +147,7 @@ internal static class CodecComparison
                         await CheckCodestreamAsync(encoded, stream, generated: false);
                     }
 
-                    await RecordInputAsync(input, stream);
+                    await RecordInputAsync(input, stream, encoded);
                     var (a, b) = await PairAsync(input, RawSyntax, $"decode-{stream}", $"{prefix}-{stream}-raw");
                     if (a is null || b is null) { return null; }
                     var decodedPure = ProbeImage.Read(a, RawSyntax);
@@ -170,7 +168,7 @@ internal static class CodecComparison
                             throw new InvalidDataException("Decoders produced different Pixel Data bytes on the same input.");
                         }
                         await report.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Stream = stream, SameStreamMaximumDifference = difference }));
-                        if (measure) { ScheduleTiming(input, RawSyntax, $"decode-{stream}", true); }
+                        ScheduleTiming(input, RawSyntax, $"decode-{stream}", true);
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
@@ -180,10 +178,27 @@ internal static class CodecComparison
                     return decodedReference;
                 }
 
-                async Task RecordInputAsync(string input, string stream)
+                string BinaryPath(string input) => input == entry.Path
+                    ? Path.Combine(AppContext.BaseDirectory, "ComparisonFixtures", "Frames", entry.Name + ".frame")
+                    : Path.Combine(frameDirectory, Path.GetFileNameWithoutExtension(input) + ".frame");
+
+                async Task RecordInputAsync(string input, string stream, ProbeImage image)
                 {
+                    var bytes = image.Frames.Single();
+                    var binary = BinaryPath(input);
+                    if (input == entry.Path)
+                    {
+                        var fixtureBytes = await File.ReadAllBytesAsync(binary);
+                        if (!bytes.AsSpan().SequenceEqual(fixtureBytes))
+                        {
+                            throw new InvalidDataException($"Stored frame {entry.Name} differs from its DICOM pixels.");
+                        }
+                    }
+                    else { await File.WriteAllBytesAsync(binary, bytes); }
                     using var file = File.OpenRead(input);
                     await report.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Stream = stream,
+                        FrameFile = Path.GetRelativePath(input == entry.Path ? AppContext.BaseDirectory : options.Output, binary), FrameLength = bytes.Length,
+                        FrameSha256 = Convert.ToHexString(SHA256.HashData(bytes)), image.Layout,
                         InputFile = Path.GetFileName(input), InputFileSha256 = Convert.ToHexString(SHA256.HashData(file)) }));
                 }
 
@@ -250,11 +265,11 @@ internal static class CodecComparison
                     {
                         if (options.Runs == 0)
                         {
-                            if (options.FrameTiming)
+                            if (frameTiming)
                             {
                                 try
                                 {
-                                    var request = new ComparisonWorker.Request(input, target.UID.UID, null, 0, FrameTiming: true);
+                                    var request = new ComparisonWorker.Request(input, target.UID.UID, null, 0, BinaryPath(input));
                                     await first.SendAsync(request, operation);
                                     await second.SendAsync(request, operation);
                                     (first, second) = (second, first);
@@ -290,7 +305,7 @@ internal static class CodecComparison
 
                 async Task TimeAsync(string input, DicomTransferSyntax target, string operation, bool binaryEqual)
                 {
-                    var limit = format.Syntax == DicomTransferSyntax.RLELossless ? 1.00 : NonRleTimeLimit;
+                    var limit = format.Syntax == DicomTransferSyntax.RLELossless ? 1.00 : format.IsClassicJpeg ? 1.10 : NonRleTimeLimit;
                     var batchSize = options.Runs;
                     const double minimumMs = 100;
                     const int maxRuns = 100_000;
@@ -336,13 +351,14 @@ internal static class CodecComparison
 
                     async Task BatchAsync(ComparisonWorker worker)
                     {
-                        var response = await worker.SendAsync(new ComparisonWorker.Request(input, target.UID.UID, null, batchSize, options.FrameTiming), operation);
+                        var response = await worker.SendAsync(new ComparisonWorker.Request(input, target.UID.UID, null, batchSize,
+                            frameTiming ? BinaryPath(input) : null), operation);
                         var totalMs = response.ElapsedTicks * 1000.0 / response.FrequencyHz;
                         var evidence = JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Operation = operation,
                             Worker = worker.Side, Mask = mask.ToString("X", CultureInfo.InvariantCulture), Runs = batchSize,
                             response.ElapsedTicks, response.FrequencyHz, Milliseconds = totalMs / batchSize,
                             response.AllocatedBytes, response.Gen0, response.Gen1, response.Gen2, response.PeakWorkingSetBytes,
-                            Boundary = options.FrameTiming ? "IDicomCodec" : "DicomTranscoder" });
+                            Limit = limit, Boundary = frameTiming ? "IDicomCodec" : "DicomTranscoder" });
                         samples.Add((worker.Side, totalMs, evidence));
                     }
                 }
@@ -373,30 +389,74 @@ internal static class CodecComparison
             .Where(file => options.Case is null || Path.GetFileNameWithoutExtension(file.Name) == options.Case)
             .OrderBy(file => file.Length).ThenBy(file => file.Name, StringComparer.Ordinal)
             .Select(file => (Path: file.FullName, Name: Path.GetFileNameWithoutExtension(file.Name),
-                Syntax: DicomFile.Open(file.FullName, FileReadOption.SkipLargeTags).Dataset.InternalTransferSyntax)).ToArray();
+                Dataset: DicomFile.Open(file.FullName, FileReadOption.ReadAll).Dataset)).ToArray();
         foreach (var format in Formats.Where(format => options.Format is null || format.Name == options.Format))
         {
-            var sources = format.Sources.Split(' ');
-            var full = options.Full || options.Case is not null;
-            var compressed = selected.Where(fixture => fixture.Syntax == format.Syntax);
-            var raw = selected.Where(fixture => fixture.Syntax == RawSyntax && sources.Contains(fixture.Name));
-            if (!full)
-            {
-                compressed = compressed.Take(1);
-                raw = raw.Where(fixture => fixture.Name == sources[0]);
-            }
+            var compressed = selected.Where(fixture => fixture.Dataset.InternalTransferSyntax == format.Syntax);
+            var raw = selected.Where(fixture => fixture.Dataset.InternalTransferSyntax == RawSyntax &&
+                SupportsInput(DicomPixelData.Create(fixture.Dataset), format));
 
-            foreach (var (path, name, syntax) in raw.Concat(compressed).OrderBy(fixture => fixture.Name, StringComparer.Ordinal))
+            foreach (var (path, name, dataset) in raw.Concat(compressed).OrderBy(fixture => fixture.Name, StringComparer.Ordinal))
             {
-                yield return new Case(name, path, syntax.IsEncapsulated, format);
+                var pixel = DicomPixelData.Create(dataset);
+                if (format.IsClassicJpeg && pixel.HighBit + 1 != pixel.BitsStored) { continue; }
+                var encapsulated = dataset.InternalTransferSyntax.IsEncapsulated;
+                if (pixel.NumberOfFrames == 1)
+                {
+                    yield return new Case(name, path, encapsulated, format);
+                    continue;
+                }
+                for (var index = 0; index < pixel.NumberOfFrames; index++)
+                {
+                    var frameName = $"{name}-frame-{index}";
+                    var framePath = Path.Combine(options.Output, frameName + ".dcm");
+                    if (!File.Exists(framePath))
+                    {
+                        var frame = dataset.Clone();
+                        frame.Remove(DicomTag.PixelData, DicomTag.NumberOfFrames);
+                        DicomPixelData.Create(frame, true).AddFrame(pixel.GetFrame(index));
+                        new DicomFile(frame).Save(framePath);
+                    }
+                    yield return new Case(frameName, framePath, encapsulated, format);
+                }
             }
         }
     }
 
-    private sealed record Format(string Name, DicomTransferSyntax Syntax, string Sources);
+    private static bool SupportsInput(DicomPixelData pixel, Format format)
+    {
+        var syntax = format.Syntax;
+        var color = pixel.PhotometricInterpretation.Value;
+        if (!format.IsClassicJpeg)
+        {
+            if (color == "PALETTE COLOR" && syntax.IsLossy) { return false; }
+            return color != "YBR_FULL_422" || syntax != DicomTransferSyntax.RLELossless;
+        }
+        var sequential = syntax == DicomTransferSyntax.JPEGProcess1 || syntax == DicomTransferSyntax.JPEGProcess2_4;
+        if (pixel.SamplesPerPixel > 1 && (pixel.PlanarConfiguration != PlanarConfiguration.Interleaved ||
+            (color != "RGB" && !(sequential && color == "YBR_FULL_422"))))
+        {
+            return false;
+        }
+        if (syntax == DicomTransferSyntax.JPEGProcess14 || syntax == DicomTransferSyntax.JPEGProcess14SV1)
+        {
+            return pixel.BitsStored is 8 or 12 or 16;
+        }
+        if (syntax == DicomTransferSyntax.JPEGProcess2_4 && pixel.BitsAllocated == 16 && pixel.BitsStored == 12)
+        {
+            return pixel.SamplesPerPixel == 1 && color is "MONOCHROME1" or "MONOCHROME2";
+        }
+        return pixel.BitsAllocated == 8 && pixel.BitsStored == 8 && pixel.SamplesPerPixel is 1 or 3 &&
+            color is "MONOCHROME1" or "MONOCHROME2" or "PALETTE COLOR" or "RGB" or "YBR_FULL" or "YBR_FULL_422";
+    }
+
+    private sealed record Format(string Name, DicomTransferSyntax Syntax)
+    {
+        public bool IsClassicJpeg => Name.StartsWith("jpeg_", StringComparison.Ordinal);
+    }
     private sealed record Case(string Name, string Path, bool IsCompressed, Format Format);
 
-    private sealed record Options(string? Format, string? Case, int Runs, int? Cpu, string Output, bool ReferenceFirst, bool Full, bool FrameTiming)
+    private sealed record Options(string? Format, string? Case, int Runs, int? Cpu, string Output, bool ReferenceFirst, bool FrameTiming)
     {
         public static Options Parse(string[] args)
         {
@@ -407,8 +467,7 @@ internal static class CodecComparison
             var output = Path.Combine("artifacts", "codec-comparison", Guid.NewGuid().ToString("N"));
             var verifyOnly = false;
             var referenceFirst = false;
-            var full = false;
-            var frameTiming = false;
+            var frameTiming = true;
             for (var index = 0; index < args.Length; index++)
             {
                 switch (args[index])
@@ -420,8 +479,9 @@ internal static class CodecComparison
                     case "--output": output = Next(); break;
                     case "--verify-only": verifyOnly = true; break;
                     case "--reference-first": referenceFirst = true; break;
-                    case "--full": full = true; break;
+                    case "--full": break; // The full matrix is now the default.
                     case "--frame-timing": frameTiming = true; break;
+                    case "--transcoder-timing": frameTiming = false; break;
                     default: throw new ArgumentException($"Unknown comparison option: {args[index]}");
                 }
 
@@ -433,7 +493,7 @@ internal static class CodecComparison
                 throw new ArgumentException("Use 1 to 100000 runs and a supported format name.");
             }
 
-            return new Options(format, sample, verifyOnly ? 0 : runs, cpu, Path.GetFullPath(output), referenceFirst, full, frameTiming);
+            return new Options(format, sample, verifyOnly ? 0 : runs, cpu, Path.GetFullPath(output), referenceFirst, frameTiming);
         }
     }
 }

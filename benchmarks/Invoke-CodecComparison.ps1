@@ -1,5 +1,8 @@
 param(
-    [Parameter(Mandatory)][string[]]$Format,
+    [string[]]$Format = @('rle', 'jpeg_baseline', 'jpeg_process2_4', 'jpeg_lossless_14', 'jpeg_lossless_sv1',
+        'jpegls_lossless', 'jpegls_near_lossless', 'j2k_lossless', 'j2k_lossy',
+        'htj2k_lossless', 'htj2k_lossless_rpcl', 'htj2k_lossy'),
+    [string]$Case,
     [ValidateRange(0, 63)][int]$Cpu,
     [ValidateRange(3, 100)][int]$Rounds = 3,
     [ValidateRange(10, 100000)][int]$Runs = 63,
@@ -23,6 +26,9 @@ function Assert-ComparisonFixtures($Directory, $Manifest) {
 }
 
 $ErrorActionPreference = 'Stop'
+if (-not $PSBoundParameters.ContainsKey('Rounds') -and @($Format -like 'jpeg_*').Count -gt 0) {
+    $Rounds = 7
+}
 $repo = Split-Path $PSScriptRoot -Parent
 $executable = Join-Path $PSScriptRoot 'fo-dicom.PureCodecs.Benchmarks/bin/Release/net10.0/fo-dicom.PureCodecs.Benchmarks.dll'
 if (-not (Test-Path -LiteralPath $executable)) { throw 'Build the benchmark project in Release first.' }
@@ -56,13 +62,14 @@ try {
         TieredCompilation = $env:DOTNET_TieredCompilation
         PowerPlan = (powercfg /getactivescheme | Out-String).Trim()
         StartingRevision = (git rev-parse HEAD)
-        Boundary = if ($FrameTiming) { 'IDicomCodec' } else { 'DicomTranscoder' }
+        Boundary = 'IDicomCodec'
     } | ConvertTo-Json | Set-Content (Join-Path $root 'host.json')
     foreach ($syntax in $Format) {
         for ($round = 1; $round -le $Rounds; $round++) {
             $directory = Join-Path $root "$syntax-$round"
             $arguments = @($executable, '--compare', '--full', '--format', $syntax,
                 '--cpu', $Cpu, '--runs', $Runs, '--output', $directory)
+            if ($Case) { $arguments += @('--case', $Case) }
             if (($round % 2 -eq 0) -xor $ReferenceFirst.IsPresent) { $arguments += '--reference-first' }
             if ($FrameTiming) { $arguments += '--frame-timing' }
             & dotnet @arguments 2>&1 | Tee-Object -FilePath (Join-Path $root "$syntax-$round.log") | Write-Host
@@ -94,9 +101,9 @@ try {
             })
             $medians[$side] = Get-Median $roundMeans
         }
-        $encode = $row.Operation -eq 'encode'
-        $ratio = if ($encode) { $means.pure / $means.reference } else { $medians.pure / $medians.reference }
-        $limit = if ($row.Format -eq 'rle') { 1.00 } else { 1.20 }
+        $weightedMean = $row.Operation -eq 'encode' -and $row.Format -notlike 'jpeg_*'
+        $ratio = if ($weightedMean) { $means.pure / $means.reference } else { $medians.pure / $medians.reference }
+        $limit = $row.Limit
         $roundRatios = @($group.Group | Group-Object Round | ForEach-Object {
             $a = ($_.Group | Where-Object Worker -eq 'pure' | Measure-Object Milliseconds -Average).Average
             $b = ($_.Group | Where-Object Worker -eq 'reference' | Measure-Object Milliseconds -Average).Average

@@ -4,6 +4,7 @@ using System.Text.Json;
 using FellowOakDicom;
 using FellowOakDicom.Imaging;
 using FellowOakDicom.Imaging.Codec;
+using FellowOakDicom.IO.Buffer;
 using Native = FellowOakDicom.Imaging.NativeCodec;
 
 namespace FellowOakDicom.PureCodecs.Benchmarks;
@@ -97,7 +98,7 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
         var source = input.InternalTransferSyntax;
         var sourceParams = Parameters(side, source, false, input);
         var targetParams = Parameters(side, target, true, input);
-        if (request.FrameTiming)
+        if (request.FrameFile is not null)
         {
             return ExecuteFrames(manager.Value, request, input, target, sourceParams, targetParams);
         }
@@ -130,7 +131,16 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
         var syntax = encode ? target : input.InternalTransferSyntax;
         var codec = manager.GetCodec(syntax);
         var parameters = (encode ? targetParams : sourceParams) ?? codec.GetDefaultParameters();
-        var source = DicomPixelData.Create(input);
+        var original = DicomPixelData.Create(input);
+        var bytes = File.ReadAllBytes(request.FrameFile!);
+        if (original.NumberOfFrames != 1 || !original.GetFrame(0).Data.AsSpan().SequenceEqual(bytes))
+        {
+            throw new InvalidDataException("Binary input differs from the original DICOM frame.");
+        }
+        var frameDataset = input.Clone();
+        frameDataset.Remove(DicomTag.PixelData, DicomTag.NumberOfFrames);
+        var source = DicomPixelData.Create(frameDataset, true);
+        source.AddFrame(new MemoryByteBuffer(bytes));
         DicomPixelData CreateTarget()
         {
             var dataset = new DicomDataset(target)
@@ -222,9 +232,11 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
             var subsample = (syntax == DicomTransferSyntax.JPEGProcess1 || syntax == DicomTransferSyntax.JPEGProcess2_4)
                 && input.GetSingleValue<ushort>(DicomTag.SamplesPerPixel) == 3
                 && input.GetSingleValue<ushort>(DicomTag.BitsStored) == 8;
+            var predictor = syntax == DicomTransferSyntax.JPEGProcess14 ? 2 : 1;
             return pure
-                ? new DicomJpegParams { ConvertColorspaceToRGB = true, Quality = 90, SampleFactor = subsample ? DicomJpegSampleFactor.SF422 : DicomJpegSampleFactor.SF444 }
-                : new Native.DicomJpegParams { ConvertColorSpaceToRGB = true, Quality = 90,
+                ? new DicomJpegParams { ConvertColorspaceToRGB = true, Quality = 90, Predictor = predictor,
+                    SampleFactor = subsample ? DicomJpegSampleFactor.SF422 : DicomJpegSampleFactor.SF444 }
+                : new Native.DicomJpegParams { ConvertColorSpaceToRGB = true, Quality = 90, Predictor = predictor,
                     SampleFactor = input.GetSingleValue<ushort>(DicomTag.SamplesPerPixel) == 1
                         ? Native.DicomJpegSampleFactor.TJSAMP_GRAY
                         : subsample ? Native.DicomJpegSampleFactor.TJSAMP_422 : Native.DicomJpegSampleFactor.TJSAMP_444 };
@@ -332,7 +344,7 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
 
     public void Dispose() => Stop();
 
-    public sealed record Request(string Input, string Target, string? Output, int Runs, bool FrameTiming = false);
+    public sealed record Request(string Input, string Target, string? Output, int Runs, string? FrameFile = null);
     public sealed record Response(long ElapsedTicks, long AllocatedBytes, string? Error, long FrequencyHz = 0,
         int? Gen0 = null, int? Gen1 = null, int? Gen2 = null, long? PeakWorkingSetBytes = null);
 }

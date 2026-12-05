@@ -10,6 +10,14 @@ files as supplied for interoperability and decoder comparison. The C# runner
 creates new reference encodings through the public APIs of the normally
 restored `fo-dicom` and `fo-dicom.Codecs` packages.
 
+The [Frames](Frames/) directory holds the 25 binary frames extracted from
+these 24 DICOM files. An uncompressed file contributes native sample bytes,
+and an encapsulated file contributes the compressed frame. Names match the
+DICOM stems. The two frames of `mono12-smooth` use suffixes `-frame-0` and
+`-frame-1`. The project copies these tracked fixtures into its build output.
+The benchmark compares each binary input with the corresponding DICOM frame
+before using it. Reproduce an individual file with the `--frame` command below.
+
 ## Rebuild the Selected Fixtures
 
 Run from the repository root in PowerShell. Set the four source paths to
@@ -52,8 +60,7 @@ and `ref-jls80`. `--full --format jpegls_near_lossless` selects the ten original
 native datasets other than `palette8`, plus `ref-jls81`. Both public codecs
 reject Near-Lossless PALETTE COLOR, including AllowedError=0; the unit suite
 checks that negative contract. All other original profiles remain in the
-matrix, including failed reference calls. Multiple frames stay in their
-original dataset; the benchmark reports time per dataset/API call.
+matrix, including failed reference calls. Each API call processes one frame.
 
 The [maintained verification baseline](../../../docs/development/verification-baseline.md)
 records current exact encoded-byte and same-stream decoder comparisons,

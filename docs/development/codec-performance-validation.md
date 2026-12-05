@@ -33,15 +33,25 @@ to formal acceptance. Quick triage may target any syntax.
 ```powershell
 dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
 dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --frame-timing --format jpeg_process2_4 --case mono12-smooth
-dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --format jpeg_process2_4 --case mono12-smooth
+dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --transcoder-timing --format jpeg_process2_4 --case mono12-smooth
 dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --format jpeg_process2_4 --case mono12-smooth --runs 15 --reference-first
 dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --verify-only
 ```
 
-Omit `--format` to cover all twelve syntaxes in the same process run. By
-default the runner takes one representative original image and the smallest
-supplied compressed fixture per syntax. Use `--full` for all curated inputs
-or `--case` to select a specific input from the full matrix. `--runs` sets
+Omit `--format` to cover all twelve syntaxes in the same process run.
+Classic JPEG selects every eligible frame by pixel layout. The inputs have
+right-aligned stored bits and use one sample per pixel or interleaved RGB.
+Baseline and Extended also exercise packed YBR_FULL_422, matching the
+radicom `run` command. Its separate native `compare` adapter skips packed
+color input. Sequential JPEG uses 8-bit
+inputs, and Extended also accepts 12-bit monochrome in 16-bit storage.
+Lossless JPEG selects 8-, 12- and 16-bit precision. Each matching compressed
+fixture is decoded in its original transfer syntax. Process 14 encodes with
+predictor 2, SV1 with predictor 1. Raw multi-frame files are split into
+single-frame inputs with zero-based frame indices in the row names.
+All families select the full applicable corpus by default. Wavelet and JPEG-LS
+lossy comparisons exclude palette indices. RLE excludes packed YBR_FULL_422.
+Use `--case` to select one fixture. `--runs` sets
 the initial operation count per batch (default three). `--cpu` selects a logical CPU (default 4
 when available). `--output` selects a new or empty report directory. The
 default is a unique directory under `artifacts/codec-comparison/`.
@@ -55,9 +65,13 @@ The runner also compares the basic offset tables and fragment lengths of
 encapsulated outputs and the complete native Pixel Data element value,
 including padding, for each decode pair. JPEG 2000
 and HTJ2K also report structural EOC, trailing bytes, and hashes with and
-without main-header COM markers. For an identical encoded payload and
-matching layout, the second source still goes through correctness checks and
-shares the decode timing. Byte equality is required between encoders on matched inputs/settings and
+without main-header COM markers. All families measure decoding each encoder's
+output separately. The 25 fixed frame inputs live in
+`benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/Frames/`.
+Each worker loads the binary frame with its DICOM layout and checks it against
+the DICOM Pixel Data before timing. Encodings created by the workers during
+a comparison have separate binary files under the report's `frames/` directory.
+Byte equality is required between encoders on matched inputs/settings and
 between decoders on the identical original stream. Any difference fails
 qualification under the [encoded output rules](#encoded-output-checks).
 
@@ -101,23 +115,26 @@ Build the standalone benchmark once, then run independent process rounds:
 
 ```powershell
 dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
-.\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_baseline,jpeg_process2_4,jpeg_lossless_14,jpeg_lossless_sv1 -FrameTiming -Rounds 3 -Runs 63 -Output artifacts/codec-comparison/jpeg-paired
+.\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_baseline,jpeg_process2_4,jpeg_lossless_14,jpeg_lossless_sv1 -FrameTiming -Rounds 7 -Runs 63 -Output artifacts/codec-comparison/jpeg-paired
 ```
 
 Omit `-Cpu` to select the second-last available logical CPU. The script
 checks the frozen fixture hashes, disables tiered compilation, pins both
 workers to that CPU, reverses starting order between rounds and retains the
-ordered timing batches. It reports operation-weighted encode means, decode
-medians, allocation, GC and process peak working set. Validation failures,
+ordered timing batches. Classic JPEG compares the two workers' median round
+times for both encode and decode. Other families use operation-weighted encode
+means and median round times for decode. The batches record allocation,
+GC and process peak working set. Validation failures,
 missing rounds and required retests prevent a successful exit.
 
 For all twelve syntaxes, `-FrameTiming` times public `IDicomCodec` calls after
 complete DICOM qualification. Each batch checks direct-codec warm output
 against its worker's transcoder output. Destination wrappers are prepared
 outside timing; codec allocation, copies, packing and color conversion remain
-inside. The standalone equivalent is `--frame-timing`. Without it, comparisons
-time `DicomTranscoder` on both sides. One operation processes all frames in
-the dataset at either boundary. Native-reference frame timing includes the
+inside. The standalone equivalent is `--frame-timing`. All twelve syntaxes
+default to this boundary and provide one frame per call. Use `--transcoder-timing`
+to measure the full transcoder on the single-frame DICOM inputs.
+Native-reference frame timing includes the
 official C# wrapper and its transition into the C/C++ implementation.
 
 Both workers use the Windows high-resolution performance counter through
@@ -351,8 +368,8 @@ observable behavior on each original case.
 ## Performance Acceptance
 
 `ratio = PureCodecs wall time per operation / reference wall time per operation`.
-RLE must match or beat the official managed implementation. All other
-families have a maximum of `1.20` against their native reference at the
+RLE must match or beat the official managed implementation. Classic JPEG has
+a maximum ratio of `1.10`. The remaining families have a maximum of `1.20` at the
 frame boundary. Apply each limit separately to every required encode and
 decode case. Complete
 the public DICOM correctness and interoperability checks for each family.
@@ -360,7 +377,7 @@ the public DICOM correctness and interoperability checks for each family.
 | Family | Reference | Maximum encode ratio | Maximum decode ratio |
 | --- | --- | ---: | ---: |
 | RLE | fo-dicom.Codecs managed RLE | 1.00 | 1.00 |
-| JPEG | libjpeg-turbo and the bundled IJG precision variants | 1.20 | 1.20 |
+| JPEG | libjpeg-turbo and the bundled IJG precision variants | 1.10 | 1.10 |
 | JPEG-LS | CharLS | 1.20 | 1.20 |
 | Classic JPEG 2000 | OpenJPEG | 1.20 | 1.20 |
 | HTJ2K | OpenJPH via the repaired fo-dicom.Codecs native bridge | 1.20 | 1.20 |
@@ -410,7 +427,8 @@ clearly identified boundary.
    then alternate short measurement batches for that case on the same core.
    Reverse the starting side between pairs and independent rounds. Record
    counts, elapsed time, order, and CPU affinity for each batch. Use the
-   operation-weighted mean for encode and the median
+   median of per-round times for classic JPEG in both directions. For other
+   families use the operation-weighted mean for encode and the median
    of the per-round times per operation for decode. Report milliseconds per
    frame or dataset, throughput, managed bytes allocated, and GC counts.
    Where available, report peak process working set for both workers.
