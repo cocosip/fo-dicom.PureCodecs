@@ -34,11 +34,7 @@ $executable = Join-Path $PSScriptRoot 'fo-dicom.PureCodecs.Benchmarks/bin/Releas
 if (-not (Test-Path -LiteralPath $executable)) { throw 'Build the benchmark project in Release first.' }
 $manifest = Join-Path $PSScriptRoot 'fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/hashes.json'
 Assert-ComparisonFixtures (Join-Path (Split-Path $executable) 'ComparisonFixtures') $manifest
-if (-not $PSBoundParameters.ContainsKey('Cpu')) {
-    $mask = [System.Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity.ToInt64()
-    $available = @(0..63 | Where-Object { ($mask -band (1L -shl $_)) -ne 0 })
-    $Cpu = $available[[Math]::Max(0, $available.Count - 2)]
-}
+$pinCpu = $PSBoundParameters.ContainsKey('Cpu')
 if (Test-Path -LiteralPath $Output) { throw "Choose a new output directory: $Output" }
 $root = [System.IO.Directory]::CreateDirectory($Output).FullName
 Copy-Item -LiteralPath $manifest -Destination (Join-Path $root 'fixtures.json')
@@ -57,7 +53,7 @@ function Get-Median($Values) {
 Push-Location $repo
 try {
     [pscustomobject]@{
-        Cpu = $Cpu; Rounds = $Rounds; MinimumRunsPerBatch = $Runs
+        Cpu = if ($pinCpu) { $Cpu } else { $null }; Rounds = $Rounds; MinimumRunsPerBatch = $Runs
         Architecture = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
         TieredCompilation = $env:DOTNET_TieredCompilation
         PowerPlan = (powercfg /getactivescheme | Out-String).Trim()
@@ -68,7 +64,8 @@ try {
         for ($round = 1; $round -le $Rounds; $round++) {
             $directory = Join-Path $root "$syntax-$round"
             $arguments = @($executable, '--compare', '--full', '--format', $syntax,
-                '--cpu', $Cpu, '--runs', $Runs, '--output', $directory)
+                '--runs', $Runs, '--output', $directory)
+            if ($pinCpu) { $arguments += @('--cpu', $Cpu) }
             if ($Case) { $arguments += @('--case', $Case) }
             if (($round % 2 -eq 0) -xor $ReferenceFirst.IsPresent) { $arguments += '--reference-first' }
             if ($FrameTiming) { $arguments += '--frame-timing' }

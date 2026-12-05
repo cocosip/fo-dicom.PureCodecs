@@ -60,7 +60,8 @@ internal static partial class CodecComparison
             var problems = 0;
             var timings = new List<Func<Task>>();
             var rawImages = new Dictionary<string, ProbeImage>(StringComparer.Ordinal);
-            Console.WriteLine($"{selected.Length} cases on logical CPU {System.Numerics.BitOperations.TrailingZeroCount((ulong)mask)}; {options.Output}");
+            var scheduling = options.Cpu.HasValue ? $"logical CPU {options.Cpu}" : "OS scheduling";
+            Console.WriteLine($"{selected.Length} cases, {scheduling}; {options.Output}");
             Console.WriteLine("case\tformat\toperation\tpure_ms\treference_ms\tratio\tstatus");
             foreach (var entry in selected)
             {
@@ -340,7 +341,7 @@ internal static partial class CodecComparison
                             frameTiming), operation);
                         var totalMs = response.ElapsedTicks * 1000.0 / response.FrequencyHz;
                         var evidence = JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Operation = operation,
-                            Worker = worker.Side, Mask = mask.ToString("X", CultureInfo.InvariantCulture), Runs = batchSize,
+                            Worker = worker.Side, Mask = mask == 0 ? null : mask.ToString("X", CultureInfo.InvariantCulture), Runs = batchSize,
                             response.ElapsedTicks, response.FrequencyHz, Milliseconds = totalMs / batchSize,
                             response.AllocatedBytes, response.Gen0, response.Gen1, response.Gen2, response.PeakWorkingSetBytes,
                             Limit = limit, Boundary = frameTiming ? "IDicomCodec" : "DicomTranscoder" });

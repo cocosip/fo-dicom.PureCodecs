@@ -16,7 +16,7 @@ library. Once built, the benchmark runs from this checkout.
 .\benchmarks\reference\build.ps1 -FoCodecs $foCodecsSource -NativeDll $nativeDll
 dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
 $env:DOTNET_TieredCompilation = '0'
-dotnet benchmarks/fo-dicom.PureCodecs.Benchmarks/bin/Release/net10.0/fo-dicom.PureCodecs.Benchmarks.dll --compare-jpegls-native artifacts/benchmarks-native/native-bench.exe --cpu 4 --runs 63 --output artifacts/codec-comparison/jls-native-new
+dotnet benchmarks/fo-dicom.PureCodecs.Benchmarks/bin/Release/net10.0/fo-dicom.PureCodecs.Benchmarks.dll --compare-jpegls-native artifacts/benchmarks-native/native-bench.exe --runs 63 --output artifacts/codec-comparison/jls-native-new
 ```
 
 The C++ driver calls the CharLS C API. The C# worker calls the PureCodecs frame
@@ -36,7 +36,7 @@ and interoperability checks in the [verification baseline](verification-baseline
 
 The quick comparison adapts the `radicom-codecs` benchmark workflow and its
 [24-fixture corpus](../../benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/README.md).
-It uses two persistent isolated workers on the same logical CPU. Both sides
+It uses two persistent isolated workers. Both sides
 use the public `DicomTranscoder` API for qualification. The reference worker uses the normally
 restored `fo-dicom.Codecs` package and includes its C# wrapper and the native
 work behind it for JPEG, JPEG-LS, JPEG 2000 and HTJ2K. The official RLE
@@ -77,8 +77,9 @@ exclude palette indices. For Baseline and Extended, regression tests check that
 both public encoders reject PALETTE COLOR and produce zero frames.
 RLE excludes packed YBR_FULL_422.
 Use `--case` to select one fixture. `--runs` sets
-the initial operation count per batch (default three). `--cpu` selects a logical CPU (default 4
-when available). `--output` selects a new or empty report directory. The
+the initial operation count per batch (default three). The operating system schedules
+the workers by default. Use `--cpu` to pin a diagnostic run to a logical CPU.
+`--output` selects a new or empty report directory. The
 default is a unique directory under `artifacts/codec-comparison/`.
 
 Original native fixtures exercise both encoders and both decoders on each
@@ -128,7 +129,7 @@ experiment diaries or implementation plans under `docs`.
 4. Qualify both encoders and both decoders on each original output. Preserve
    failed public calls, original frames and metadata. Do not repair an output
    in the comparison path to make it pass.
-5. Measure only qualified operations on the same later logical CPU, serially
+5. Measure only qualified operations, serially
    and in alternating order. Use the performance procedure below.
 6. Update the maintained baseline with current results, exact commands,
    artifact paths, failures and missing coverage. Advance only when every
@@ -141,9 +142,8 @@ dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
 .\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_baseline,jpeg_process2_4,jpeg_lossless_14,jpeg_lossless_sv1 -FrameTiming -Rounds 7 -Runs 63 -Output artifacts/codec-comparison/jpeg-paired
 ```
 
-Omit `-Cpu` to select the second-last available logical CPU. The script
-checks the frozen fixture hashes, disables tiered compilation, pins both
-workers to that CPU, reverses starting order between rounds and retains the
+The script checks the frozen fixture hashes, disables tiered compilation,
+reverses starting order between rounds and retains the
 ordered timing batches. Classic JPEG compares the two workers' median round
 times for both encode and decode. Other families use operation-weighted encode
 means and median round times for decode. The batches record allocation,
@@ -427,10 +427,9 @@ clearly identified boundary.
    complete datasets for the `DicomTranscoder` timing and use valid equivalent
    `DicomPixelData` wrappers for the `IDicomCodec` timing.
 2. Measure Release builds on the same idle machine, with Windows x64 and
-   .NET 10 as the initial acceptance environment. Use the same logical
-   CPU affinity and GC settings, fixed power settings, normal release SIMD
-   dispatch, and one synchronous caller. Explicitly pin both workers to the
-   same logical CPU and verify the reported affinity. Run one implementation
+   .NET 10 as the initial acceptance environment. Use the same
+   GC settings, fixed power settings, normal release SIMD dispatch,
+   and one synchronous caller. Run one implementation
    at a time.
    Record exposed codec worker settings and any remaining threading behavior
    of the public API. Label other runtime and OS results separately.
@@ -447,9 +446,9 @@ clearly identified boundary.
 4. Collect at least three independent paired process rounds. Warm each case
    to steady state and use the same measured operation count on both sides,
    with at least ten operations per round. Warm both workers for each case,
-   then alternate short measurement batches for that case on the same core.
+   then alternate short measurement batches for that case.
    Reverse the starting side between pairs and independent rounds. Record
-   counts, elapsed time, order, and CPU affinity for each batch. Use the
+   counts, elapsed time, order, and any explicitly requested CPU affinity. Use the
    median of per-round times for classic JPEG in both directions. For other
    families use the operation-weighted mean for encode and the median
    of the per-round times per operation for decode. Report milliseconds per

@@ -19,6 +19,7 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
 
     public static long Pin(int? requestedCpu)
     {
+        if (requestedCpu is not int chosen) { return 0; }
         if (!OperatingSystem.IsWindows())
         {
             throw new PlatformNotSupportedException("Codec comparison currently requires Windows process affinity.");
@@ -26,7 +27,6 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
 
         using var process = Process.GetCurrentProcess();
         var available = process.ProcessorAffinity.ToInt64();
-        var chosen = requestedCpu ?? ((available & 0x10) != 0 ? 4 : System.Numerics.BitOperations.TrailingZeroCount((ulong)available));
         if (chosen < 0 || chosen >= IntPtr.Size * 8 || (available & (1L << chosen)) == 0)
         {
             throw new ArgumentException($"Logical CPU {chosen} is outside the current process affinity mask.");
@@ -44,12 +44,12 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
 
     public static int Serve(string side, long mask)
     {
-        if (side is not ("pure" or "reference") || mask == 0 || System.Numerics.BitOperations.PopCount((ulong)mask) != 1)
+        if (side is not ("pure" or "reference") || System.Numerics.BitOperations.PopCount((ulong)mask) > 1)
         {
             throw new ArgumentException("Invalid comparison worker arguments.");
         }
 
-        Pin(System.Numerics.BitOperations.TrailingZeroCount((ulong)mask));
+        if (mask != 0) { Pin(System.Numerics.BitOperations.TrailingZeroCount((ulong)mask)); }
         new DicomSetupBuilder().RegisterServices(services =>
         {
             var builder = services.AddFellowOakDicom();
