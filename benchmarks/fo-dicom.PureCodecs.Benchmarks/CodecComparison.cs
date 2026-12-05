@@ -60,7 +60,6 @@ internal static class CodecComparison
             var problems = 0;
             var timings = new List<Func<Task>>();
             var rawImages = new Dictionary<string, ProbeImage>(StringComparer.Ordinal);
-            var frameDirectory = Directory.CreateDirectory(Path.Combine(options.Output, "frames")).FullName;
             Console.WriteLine($"{selected.Length} cases on logical CPU {System.Numerics.BitOperations.TrailingZeroCount((ulong)mask)}; {options.Output}");
             Console.WriteLine("case\tformat\toperation\tpure_ms\treference_ms\tratio\tstatus");
             foreach (var entry in selected)
@@ -178,26 +177,12 @@ internal static class CodecComparison
                     return decodedReference;
                 }
 
-                string BinaryPath(string input) => input == entry.Path
-                    ? Path.Combine(AppContext.BaseDirectory, "ComparisonFixtures", "Frames", entry.Name + ".frame")
-                    : Path.Combine(frameDirectory, Path.GetFileNameWithoutExtension(input) + ".frame");
-
                 async Task RecordInputAsync(string input, string stream, ProbeImage image)
                 {
                     var bytes = image.Frames.Single();
-                    var binary = BinaryPath(input);
-                    if (input == entry.Path)
-                    {
-                        var fixtureBytes = await File.ReadAllBytesAsync(binary);
-                        if (!bytes.AsSpan().SequenceEqual(fixtureBytes))
-                        {
-                            throw new InvalidDataException($"Stored frame {entry.Name} differs from its DICOM pixels.");
-                        }
-                    }
-                    else { await File.WriteAllBytesAsync(binary, bytes); }
                     using var file = File.OpenRead(input);
                     await report.WriteLineAsync(JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Stream = stream,
-                        FrameFile = Path.GetRelativePath(input == entry.Path ? AppContext.BaseDirectory : options.Output, binary), FrameLength = bytes.Length,
+                        FrameLength = bytes.Length,
                         FrameSha256 = Convert.ToHexString(SHA256.HashData(bytes)), image.Layout,
                         InputFile = Path.GetFileName(input), InputFileSha256 = Convert.ToHexString(SHA256.HashData(file)) }));
                 }
@@ -269,7 +254,7 @@ internal static class CodecComparison
                             {
                                 try
                                 {
-                                    var request = new ComparisonWorker.Request(input, target.UID.UID, null, 0, BinaryPath(input));
+                                    var request = new ComparisonWorker.Request(input, target.UID.UID, null, 0, FrameTiming: true);
                                     await first.SendAsync(request, operation);
                                     await second.SendAsync(request, operation);
                                     (first, second) = (second, first);
@@ -352,7 +337,7 @@ internal static class CodecComparison
                     async Task BatchAsync(ComparisonWorker worker)
                     {
                         var response = await worker.SendAsync(new ComparisonWorker.Request(input, target.UID.UID, null, batchSize,
-                            frameTiming ? BinaryPath(input) : null), operation);
+                            frameTiming), operation);
                         var totalMs = response.ElapsedTicks * 1000.0 / response.FrequencyHz;
                         var evidence = JsonSerializer.Serialize(new { entry.Name, Format = format.Name, Operation = operation,
                             Worker = worker.Side, Mask = mask.ToString("X", CultureInfo.InvariantCulture), Runs = batchSize,

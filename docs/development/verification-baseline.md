@@ -8,20 +8,22 @@ in `artifacts`, rather than adding dated reports or experiment diaries.
 
 ## Current Status
 
-The stored-frame comparison uses 25 binary frames extracted from 24 frozen
-DICOM files. On Windows x64 the Release `--compare --verify-only` run covered
-all twelve syntaxes and 136 frame/syntax cases. All stored frames matched the
-source DICOM. 73 cases passed and 63 failed compatibility checks. The runner
-verified 195 qualified operations at the frame API. See
-`artifacts/codec-comparison/all-syntax-stored-frames/comparison.jsonl`.
-Baseline and Extended both qualified packed YBR_FULL_422.
+The comparison reads 25 frames from the 24 radicom DICOM fixtures. All 24
+DICOM files and the regeneration manifest match the upstream SHA-256 values.
+For all 24 frames accepted by the Rust `frame` command, its exported bytes
+matched the C# input frame hash. The Rust export helper rejects packed
+YBR_FULL_422. The C# Baseline and Extended comparisons both qualified it.
+On Windows x64 the Release `--compare --verify-only` run covered all twelve
+syntaxes and 136 frame/syntax cases. 73 cases passed and the same 63 cases
+as before failed compatibility checks. The runner verified 195 operations at
+the frame API. See `artifacts/codec-comparison/all-syntax-from-dicom/comparison.jsonl`.
 
 For Extended `mono12-detail`, seven reversed-start rounds at 1,024 operations
 per batch measured Pure/reference decode ratios of 1.360 and 1.403 on the
 Pure and reference streams. Three additional rounds using the stored-frame
 benchmark measured 1.504 and 1.351. Windows Stopwatch and direct QPC both
 reported 10 MHz. All 100,000 Stopwatch reads fell between their surrounding
-QPC reads. Reproduce the fixed-frame timings with:
+QPC reads. Run the same timing profile with the current DICOM inputs:
 
 ```powershell
 .\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_process2_4 -Case mono12-detail -Cpu 4 -ReferenceFirst -Rounds 3 -Runs 1024 -Output artifacts/codec-comparison/jpeg-stored-frame-repeat

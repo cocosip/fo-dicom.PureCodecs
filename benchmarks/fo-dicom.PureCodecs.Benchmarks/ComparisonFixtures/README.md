@@ -10,13 +10,11 @@ files as supplied for interoperability and decoder comparison. The C# runner
 creates new reference encodings through the public APIs of the normally
 restored `fo-dicom` and `fo-dicom.Codecs` packages.
 
-The [Frames](Frames/) directory holds the 25 binary frames extracted from
-these 24 DICOM files. An uncompressed file contributes native sample bytes,
-and an encapsulated file contributes the compressed frame. Names match the
-DICOM stems. The two frames of `mono12-smooth` use suffixes `-frame-0` and
-`-frame-1`. The project copies these tracked fixtures into its build output.
-The benchmark compares each binary input with the corresponding DICOM frame
-before using it. Reproduce an individual file with the `--frame` command below.
+The comparison reads all 25 frames directly from these 24 DICOM files.
+An uncompressed file supplies native sample bytes, and an encapsulated file
+supplies the compressed frame. The two frames of `mono12-smooth` use suffixes
+`-frame-0` and `-frame-1` in the report. Use `--frame` to inspect an individual
+payload or `--extract` with the upstream manifest to rebuild the corpus.
 
 ## Rebuild the Selected Fixtures
 

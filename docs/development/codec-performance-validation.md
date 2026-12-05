@@ -66,11 +66,9 @@ encapsulated outputs and the complete native Pixel Data element value,
 including padding, for each decode pair. JPEG 2000
 and HTJ2K also report structural EOC, trailing bytes, and hashes with and
 without main-header COM markers. All families measure decoding each encoder's
-output separately. The 25 fixed frame inputs live in
-`benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/Frames/`.
-Each worker loads the binary frame with its DICOM layout and checks it against
-the DICOM Pixel Data before timing. Encodings created by the workers during
-a comparison have separate binary files under the report's `frames/` directory.
+output separately. The workers read native pixels and encapsulated frames
+from the supplied DICOM fixtures and each generated DICOM. The report records
+the frame length and SHA-256 alongside the input DICOM hash.
 Byte equality is required between encoders on matched inputs/settings and
 between decoders on the identical original stream. Any difference fails
 qualification under the [encoded output rules](#encoded-output-checks).

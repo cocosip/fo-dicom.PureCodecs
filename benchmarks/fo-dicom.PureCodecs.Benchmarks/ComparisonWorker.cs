@@ -4,7 +4,6 @@ using System.Text.Json;
 using FellowOakDicom;
 using FellowOakDicom.Imaging;
 using FellowOakDicom.Imaging.Codec;
-using FellowOakDicom.IO.Buffer;
 using Native = FellowOakDicom.Imaging.NativeCodec;
 
 namespace FellowOakDicom.PureCodecs.Benchmarks;
@@ -98,7 +97,7 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
         var source = input.InternalTransferSyntax;
         var sourceParams = Parameters(side, source, false, input);
         var targetParams = Parameters(side, target, true, input);
-        if (request.FrameFile is not null)
+        if (request.FrameTiming)
         {
             return ExecuteFrames(manager.Value, request, input, target, sourceParams, targetParams);
         }
@@ -131,16 +130,8 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
         var syntax = encode ? target : input.InternalTransferSyntax;
         var codec = manager.GetCodec(syntax);
         var parameters = (encode ? targetParams : sourceParams) ?? codec.GetDefaultParameters();
-        var original = DicomPixelData.Create(input);
-        var bytes = File.ReadAllBytes(request.FrameFile!);
-        if (original.NumberOfFrames != 1 || !original.GetFrame(0).Data.AsSpan().SequenceEqual(bytes))
-        {
-            throw new InvalidDataException("Binary input differs from the original DICOM frame.");
-        }
-        var frameDataset = input.Clone();
-        frameDataset.Remove(DicomTag.PixelData, DicomTag.NumberOfFrames);
-        var source = DicomPixelData.Create(frameDataset, true);
-        source.AddFrame(new MemoryByteBuffer(bytes));
+        var source = DicomPixelData.Create(input);
+        if (source.NumberOfFrames != 1) { throw new InvalidDataException("Expected a single DICOM frame."); }
         DicomPixelData CreateTarget()
         {
             var dataset = new DicomDataset(target)
@@ -344,7 +335,7 @@ internal sealed class ComparisonWorker(string side, long mask, string directory)
 
     public void Dispose() => Stop();
 
-    public sealed record Request(string Input, string Target, string? Output, int Runs, string? FrameFile = null);
+    public sealed record Request(string Input, string Target, string? Output, int Runs, bool FrameTiming = false);
     public sealed record Response(long ElapsedTicks, long AllocatedBytes, string? Error, long FrequencyHz = 0,
         int? Gen0 = null, int? Gen1 = null, int? Gen2 = null, long? PeakWorkingSetBytes = null);
 }
