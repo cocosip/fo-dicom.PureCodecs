@@ -522,18 +522,31 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             var midpoint = 1 << (precision - 1);
             var maximum = (midpoint << 1) - 1;
             var previousRowStart = midpoint;
+            var differences = table.GetLosslessDifferences(precision);
+            var singleBitZero = table.GetZeroCode(out var zero) == 1 && zero == 0;
+            var bits = reader.BufferedBits;
+            var available = reader.BufferedBitCount;
             for (var row = 0; row < height; row++)
             {
                 var start = row * width;
                 var end = start + width;
-                var sample = ReconstructSample(previousRowStart + table.DecodeLosslessDifference(reader, precision), precision, maximum);
+                var sample = ReconstructSample(previousRowStart + table.DecodeLosslessDifference(reader, differences, precision, ref bits, ref available), precision, maximum);
                 samples[start] = sample;
                 previousRowStart = sample;
                 if (row == 0 || selectionValue == 1)
                 {
                     for (var index = start + 1; index < end; index++)
                     {
-                        sample = ReconstructSample(sample + table.DecodeLosslessDifference(reader, precision), precision, maximum);
+                        var run = ZeroDifferenceRun(singleBitZero, bits, available, end - index);
+                        if (run != 0)
+                        {
+                            samples.AsSpan(index, run).Fill(sample);
+                            bits <<= run;
+                            available -= run;
+                            index += run - 1;
+                            continue;
+                        }
+                        sample = ReconstructSample(sample + table.DecodeLosslessDifference(reader, differences, precision, ref bits, ref available), precision, maximum);
                         samples[index] = sample;
                     }
                 }
@@ -541,11 +554,36 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 {
                     for (var index = start + 1; index < end; index++)
                     {
+                        var run = ZeroDifferenceRun(singleBitZero, bits, available, end - index);
+                        if (run != 0)
+                        {
+                            Array.Copy(samples, index - width, samples, index, run);
+                            bits <<= run;
+                            available -= run;
+                            index += run - 1;
+                            continue;
+                        }
                         var prediction = samples[index - width];
-                        samples[index] = ReconstructSample(prediction + table.DecodeLosslessDifference(reader, precision), precision, maximum);
+                        samples[index] = ReconstructSample(prediction + table.DecodeLosslessDifference(reader, differences, precision, ref bits, ref available), precision, maximum);
                     }
                 }
             }
+            reader.SetBufferedBits(bits, available);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int ZeroDifferenceRun(bool singleBitZero, ulong bits, int available, int remaining)
+        {
+            if (!singleBitZero || bits >> 56 != 0 || available < 8 || remaining < 8)
+            {
+                return 0;
+            }
+
+            if (bits >> 32 == 0 && available >= 32 && remaining >= 32)
+            {
+                return 32;
+            }
+            return bits >> 48 == 0 && available >= 16 && remaining >= 16 ? 16 : 8;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -254,6 +254,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             return payload;
         }
 
+        internal bool MatchesDefinition(ReadOnlySpan<byte> counts, ReadOnlySpan<byte> values) =>
+            counts.SequenceEqual(_codeLengthCounts) && values.SequenceEqual(_values);
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int Decode(JpegEntropyBitReader reader)
         {
@@ -459,7 +462,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                     var ac = acCodes[(prefix >> (LookaheadBits - length)) & (SequentialAcPrefixes - 1)];
                     if ((ac & 15) != 0)
                     {
-                        firstAc = ac >> 4;
+                        firstAc = (ac << 4) >> 8;
                         length += ac & 15;
                     }
 
@@ -481,35 +484,27 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             }
 
             var codes = BuildCoefficientLookup(SequentialAcLookaheadBits, isAc: true);
-            for (var prefix = 0; prefix < SequentialAcPrefixes;)
+            var eobLength = GetZeroCode(out var eob);
+            for (var prefix = 0; prefix < codes.Length; prefix++)
             {
                 var first = codes[prefix];
                 var length = first & 15;
                 if (length == 0 || first >> 4 == 0)
                 {
-                    prefix += length == 0 ? 1 : 1 << (SequentialAcLookaheadBits - length);
                     continue;
                 }
-
-                var next = codes[(prefix << length) & (SequentialAcPrefixes - 1)];
-                var nextLength = next & 15;
-                var remaining = SequentialAcLookaheadBits - length - nextLength;
-                if (nextLength == 0 || remaining < 0)
-                {
-                    prefix++;
-                    continue;
-                }
-
-                var count = 1 << remaining;
-                codes.AsSpan(SequentialAcPrefixes + prefix, count).Fill(next);
-                prefix += count;
+                // The low 28 bits hold the signed coefficient and symbol.
+                // The high nibble counts the optional EOB after this coefficient.
+                var remaining = SequentialAcLookaheadBits - length - eobLength;
+                var hasTrailingEob = eobLength > 0 && remaining >= 0 && ((prefix >> remaining) & ((1 << eobLength) - 1)) == eob;
+                codes[prefix] = (first & 0x0fffffff) | ((hasTrailingEob ? eobLength : 0) << 28);
             }
             return Interlocked.CompareExchange(ref _sequentialAc, codes, null) ?? codes;
         }
 
         private int[] BuildCoefficientLookup(int lookaheadBits, bool isAc)
         {
-            var codes = new int[(1 << lookaheadBits) * (isAc ? 2 : 1)];
+            var codes = new int[1 << lookaheadBits];
             var valueShift = isAc ? 12 : 4;
             for (var lengthIndex = 0; lengthIndex < lookaheadBits; lengthIndex++)
             {
@@ -538,7 +533,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                     for (var amplitude = 0; amplitude < 1 << category; amplitude++, prefix += suffixCount)
                     {
                         var value = category == 0 ? 0 : ExtendMagnitude(amplitude, category);
-                        codes.AsSpan(prefix, suffixCount).Fill((value << valueShift) | symbolBits | length);
+                        var entry = (value << valueShift) | symbolBits | length;
+                        if (suffixCount == 1)
+                        {
+                            codes[prefix] = entry;
+                        }
+                        else
+                        {
+                            codes.AsSpan(prefix, suffixCount).Fill(entry);
+                        }
                     }
                 }
             }
@@ -559,11 +562,26 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 {
                     // A coefficient at position 63 ends the block without an EOB code.
                     var run = (entry >> 8) & 15;
-                    next = index + run < 63 ? codes[SequentialAcPrefixes + prefix] : 0;
-                    length += next & 15;
+                    next = index + run < 63 ? (int)((uint)entry >> 28) : 0;
+                    length += next;
                     bits <<= length;
                     available -= length;
-                    return entry >> 4;
+                    return (entry << 4) >> 8;
+                }
+
+                if (entry != 0)
+                {
+                    var symbol = (entry >> 4) & 255;
+                    var category = symbol & 15;
+                    var total = (entry >> 12) + category;
+                    if (available >= total)
+                    {
+                        var amplitude = (int)(bits >> (64 - total)) & ((1 << category) - 1);
+                        bits <<= total;
+                        available -= total;
+                        next = 0;
+                        return (ExtendMagnitude(amplitude, category) << 8) | symbol;
+                    }
                 }
             }
 
@@ -580,7 +598,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             if (length != 0)
             {
                 reader.SkipBits(length);
-                result = entry >> 4;
+                result = (entry << 4) >> 8;
             }
             else
             {

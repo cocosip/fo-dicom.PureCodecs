@@ -157,6 +157,29 @@ public sealed class JpegEntropyTests
         Assert.Equal(0b1011, reader.ReadBits(4));
     }
 
+    [Theory]
+    [InlineData(0x555, -2730)]
+    [InlineData(0xAAA, 2730)]
+    public void Sequential_ac_reads_long_amplitude_from_buffered_bits(int amplitude, int expected)
+    {
+        var ac = JpegHuffmanTable.Build(new byte[] { 1 }, new byte[] { 12 });
+        var writer = new JpegEntropyBitWriter();
+        writer.WriteBit(0);
+        writer.WriteBits(amplitude, 12);
+        writer.WriteBits(5, 3);
+        var reader = new JpegEntropyBitReader(writer.ToArray());
+        Assert.True(reader.TryPeekBits(16, out _));
+        var bits = reader.BufferedBits;
+        var available = reader.BufferedBitCount;
+
+        var entry = ac.DecodeSequentialAc(reader, ac.GetSequentialAc(), 1, ref bits, ref available, out var next);
+
+        Assert.Equal((expected << 8) | 12, entry);
+        Assert.Equal(0, next);
+        reader.SetBufferedBits(bits, available);
+        Assert.Equal(5, reader.ReadBits(3));
+    }
+
     [Fact]
     public void Huffman_encode_table_writes_canonical_codes()
     {

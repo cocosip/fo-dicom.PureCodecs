@@ -41,7 +41,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 {
                     var encoded = _frameCodec.EncodeFrame(
                         oldPixelData,
-                        NormalizeFrameForEncode(oldPixelData, ToArray(oldPixelData.GetFrame(frame))),
+                        NormalizeFrameForEncode(oldPixelData, ReadFrame(oldPixelData.GetFrame(frame))),
                         selectionValue,
                         jpegParameters.PointTransform);
                     newPixelData.AddFrame(CodecOutputBuffer.Create(encoded, oldPixelData.NumberOfFrames));
@@ -60,7 +60,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             {
                 try
                 {
-                    var decoded = _frameCodec.DecodeFrame(newPixelData, ToArray(oldPixelData.GetFrame(frame)), out var rgbComponents);
+                    var decoded = _frameCodec.DecodeFrame(newPixelData, ReadFrame(oldPixelData.GetFrame(frame)), out var rgbComponents);
                     if (!rgbComponents)
                     {
                         decoded = NormalizeFrameForDecode(oldPixelData, decoded, jpegParameters);
@@ -184,11 +184,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             return new DicomCodecException($"{TransferSyntax.UID.Name} {operation} frame {frame} failed.", exception);
         }
 
-        private static byte[] ToArray(IByteBuffer buffer)
+        private static byte[] ReadFrame(IByteBuffer buffer)
         {
-            var bytes = new byte[buffer.Size];
-            Buffer.BlockCopy(buffer.Data, 0, bytes, 0, bytes.Length);
-            return bytes;
+            var data = buffer.Data;
+            return data.LongLength == buffer.Size ? data : data.AsSpan(0, checked((int)buffer.Size)).ToArray();
         }
 
         private static ushort[] ToUInt16Samples(byte[] bytes)

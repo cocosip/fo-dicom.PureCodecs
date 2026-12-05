@@ -432,7 +432,7 @@ internal static class CodecComparison
             return pixel.SamplesPerPixel == 1 && color is "MONOCHROME1" or "MONOCHROME2";
         }
         return pixel.BitsAllocated == 8 && pixel.BitsStored == 8 && pixel.SamplesPerPixel is 1 or 3 &&
-            color is "MONOCHROME1" or "MONOCHROME2" or "PALETTE COLOR" or "RGB" or "YBR_FULL" or "YBR_FULL_422";
+            color is "MONOCHROME1" or "MONOCHROME2" or "RGB" or "YBR_FULL" or "YBR_FULL_422";
     }
 
     private sealed record Format(string Name, DicomTransferSyntax Syntax)

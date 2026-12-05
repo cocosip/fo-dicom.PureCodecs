@@ -27,12 +27,20 @@ public sealed class JpegDctCodecRoundTripTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Sequential_dct_round_trip_preserves_8_bit_palette_color_with_tolerance(bool baseline)
+    public void Sequential_dct_encoders_reject_palette_indices_without_writing_frames(bool baseline)
     {
         IDicomCodec codec = baseline ? new DicomJpegProcess1Codec() : new DicomJpegProcess2_4Codec();
         var syntax = baseline ? DicomTransferSyntax.JPEGProcess1 : DicomTransferSyntax.JPEGProcess2_4;
 
-        AssertRoundTrip(codec, syntax, DicomPixelDataFixtures.CreatePaletteColor8(rows: 16, columns: 16));
+        var reference = new FellowOakDicom.Imaging.NativeCodec.NativeTranscoderManager().GetCodec(syntax);
+        var source = DicomPixelData.Create(DicomPixelDataFixtures.CreatePaletteColor8(rows: 16, columns: 16));
+        foreach (var encoder in new[] { codec, reference })
+        {
+            var output = CreateTargetPixelData(source, syntax);
+            var error = Assert.Throws<DicomCodecException>(() => encoder.Encode(source, output, encoder.GetDefaultParameters()));
+            Assert.Contains("PALETTE COLOR", error.Message);
+            Assert.Equal(0, output.NumberOfFrames);
+        }
     }
 
     [Fact]
@@ -74,11 +82,7 @@ public sealed class JpegDctCodecRoundTripTests
 
     private static void AssertRoundTrip(IDicomCodec codec, DicomTransferSyntax syntax)
     {
-        AssertRoundTrip(codec, syntax, DicomPixelDataFixtures.CreateMonochrome8(rows: 16, columns: 16));
-    }
-
-    private static void AssertRoundTrip(IDicomCodec codec, DicomTransferSyntax syntax, DicomDataset source)
-    {
+        var source = DicomPixelDataFixtures.CreateMonochrome8(rows: 16, columns: 16);
         var rawPixelData = DicomPixelData.Create(source);
         var compressedPixelData = CreateTargetPixelData(rawPixelData, syntax);
         var decodedPixelData = CreateTargetPixelData(rawPixelData, DicomTransferSyntax.ExplicitVRLittleEndian);

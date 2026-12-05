@@ -49,8 +49,10 @@ Lossless JPEG selects 8-, 12- and 16-bit precision. Each matching compressed
 fixture is decoded in its original transfer syntax. Process 14 encodes with
 predictor 2, SV1 with predictor 1. Raw multi-frame files are split into
 single-frame inputs with zero-based frame indices in the row names.
-All families select the full applicable corpus by default. Wavelet and JPEG-LS
-lossy comparisons exclude palette indices. RLE excludes packed YBR_FULL_422.
+All families select the full applicable corpus by default. Lossy comparisons
+exclude palette indices. For Baseline and Extended, regression tests check that
+both public encoders reject PALETTE COLOR and produce zero frames.
+RLE excludes packed YBR_FULL_422.
 Use `--case` to select one fixture. `--runs` sets
 the initial operation count per batch (default three). `--cpu` selects a logical CPU (default 4
 when available). `--output` selects a new or empty report directory. The

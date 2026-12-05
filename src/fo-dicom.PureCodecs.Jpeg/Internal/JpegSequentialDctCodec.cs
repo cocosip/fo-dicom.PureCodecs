@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 using FellowOakDicom.Imaging.Codec;
 
 namespace FellowOakDicom.PureCodecs.Jpeg.Internal
@@ -14,6 +15,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
         private static readonly byte[] MagnitudeCategories = CreateMagnitudeCategories();
         private const int CachedMagnitude = 1024;
         private static readonly int[] PackedMagnitudes = CreatePackedMagnitudes();
+        private static readonly JpegHuffmanTable?[] RecentDecodeTables = new JpegHuffmanTable?[8];
 
         private static readonly int[] LuminanceQuantization =
         {
@@ -139,7 +141,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             var symbolCapacity = (long)DivideRoundUp(width, mcuWidth) * DivideRoundUp(height, 8)
                 * blocksPerMcu * (JpegBlock8x8.CoefficientCount + 1);
             const int MaximumCachedSymbols = 512 * 1024;
-            var cachedSymbols = symbolCapacity <= MaximumCachedSymbols ? ArrayPool<int>.Shared.Rent((int)symbolCapacity) : null;
+            var cachedSymbols = samplePrecision != 8 && symbolCapacity <= MaximumCachedSymbols
+                ? ArrayPool<int>.Shared.Rent((int)symbolCapacity) : null;
             try
             {
                 CreateHuffmanTables(samples, width, height, componentCount, samplePrecision, quantizationTables, useYbrFull422,
@@ -307,6 +310,20 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             out JpegHuffmanTable[] acTables, out int initialCapacity) where T : struct
         {
             var tableCount = componentCount == 3 ? 2 : 1;
+            dcTables = new JpegHuffmanTable[tableCount];
+            acTables = new JpegHuffmanTable[tableCount];
+            if (samplePrecision == 8)
+            {
+                dcTables[0] = JpegStandardHuffmanTables.DcLuminance;
+                acTables[0] = JpegStandardHuffmanTables.AcLuminance;
+                if (tableCount == 2)
+                {
+                    dcTables[1] = JpegStandardHuffmanTables.DcChrominance;
+                    acTables[1] = JpegStandardHuffmanTables.AcChrominance;
+                }
+                initialCapacity = Math.Min(16 * 1024 * 1024, 1024 + samples.Length / 4);
+                return;
+            }
             var dcFrequencies = new int[tableCount][];
             var acFrequencies = new int[tableCount][];
             for (var table = 0; table < tableCount; table++)
@@ -326,15 +343,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 }
             });
 
-            dcTables = new JpegHuffmanTable[tableCount];
-            acTables = new JpegHuffmanTable[tableCount];
             long entropyBits = 0;
             for (var table = 0; table < tableCount; table++)
             {
-                dcTables[table] = samplePrecision != 8 ? JpegHuffmanTable.CreateOptimal(dcFrequencies[table])
-                    : table == 0 ? JpegStandardHuffmanTables.DcLuminance : JpegStandardHuffmanTables.DcChrominance;
-                acTables[table] = samplePrecision != 8 ? JpegHuffmanTable.CreateOptimal(acFrequencies[table])
-                    : table == 0 ? JpegStandardHuffmanTables.AcLuminance : JpegStandardHuffmanTables.AcChrominance;
+                dcTables[table] = JpegHuffmanTable.CreateOptimal(dcFrequencies[table]);
+                acTables[table] = JpegHuffmanTable.CreateOptimal(acFrequencies[table]);
                 entropyBits += dcTables[table].CountSequentialBits(dcFrequencies[table], ac: false);
                 entropyBits += acTables[table].CountSequentialBits(acFrequencies[table], ac: true);
             }
@@ -1066,7 +1079,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                     var value = entry >> 8;
                     var dequantized = (coefficient >> 6) * value;
                     Unsafe.Add(ref block, coefficientIndex) = dequantized;
-                    magnitude += value < 0 ? -dequantized : dequantized;
+                    var sign = dequantized >> 31;
+                    magnitude += (dequantized ^ sign) - sign;
                     occupiedPositions |= coefficientIndex;
                 }
 
@@ -1521,8 +1535,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                     throw CreateException("JPEG Huffman table payload is too short.");
                 }
 
-                var counts = new byte[16];
-                Buffer.BlockCopy(payload, offset, counts, 0, counts.Length);
+                var counts = payload.AsSpan(offset, 16);
                 offset += 16;
 
                 var valueCount = 0;
@@ -1536,22 +1549,26 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                     throw CreateException("JPEG Huffman table values exceed payload length.");
                 }
 
-                var values = new byte[valueCount];
-                Buffer.BlockCopy(payload, offset, values, 0, values.Length);
+                var values = payload.AsSpan(offset, valueCount);
                 offset += valueCount;
 
-                if (tableClass == 0)
-                {
-                    dcTables[id] = JpegHuffmanTable.Build(counts, values, forDecoding: true);
-                }
-                else if (tableClass == 1)
-                {
-                    acTables[id] = JpegHuffmanTable.Build(counts, values, forDecoding: true);
-                }
-                else
+                if (tableClass > 1)
                 {
                     throw CreateException($"JPEG Huffman table class {tableClass} is not supported.");
                 }
+                var luminance = tableClass == 0 ? JpegStandardHuffmanTables.DcLuminance : JpegStandardHuffmanTables.AcLuminance;
+                var chrominance = tableClass == 0 ? JpegStandardHuffmanTables.DcChrominance : JpegStandardHuffmanTables.AcChrominance;
+                var tables = tableClass == 0 ? dcTables : acTables;
+                var slot = tableClass * 4 + id;
+                var table = Volatile.Read(ref RecentDecodeTables[slot]);
+                if (table == null || !table.MatchesDefinition(counts, values))
+                {
+                    table = luminance.MatchesDefinition(counts, values) ? luminance
+                        : chrominance.MatchesDefinition(counts, values) ? chrominance
+                        : JpegHuffmanTable.Build(counts.ToArray(), values.ToArray(), forDecoding: true);
+                    Volatile.Write(ref RecentDecodeTables[slot], table);
+                }
+                tables[id] = table;
             }
         }
 

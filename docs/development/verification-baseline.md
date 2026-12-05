@@ -8,15 +8,106 @@ in `artifacts`, rather than adding dated reports or experiment diaries.
 
 ## Current Status
 
+On Windows x64, all 92 classic JPEG encode and decode timings on the radicom
+matrix meet 1.10x through the public codec API. The highest ratios below use
+all valid process rounds on the final decoder for each operation.
+
+| Syntax | Operations | Highest ratio | Case and direction | Pure / reference ms |
+| --- | ---: | ---: | --- | ---: |
+| Baseline | 14 | 0.893 | `ybr422` encode | 1.559 / 1.746 |
+| Extended | 22 | 0.979 | `mono12-smooth` frame 1 encode | 0.914 / 0.934 |
+| Process 14 | 28 | 0.896 | `mono8-flat` encode | 2.840 / 3.167 |
+| Process 14 SV1 | 28 | 0.976 | `mono16-unsigned` decode reference stream | 0.704 / 0.721 |
+
+The six-round run screened 88 operations OK and flagged four for individual
+batch variation. All 92 medians met the limit in each three-round half.
+The four reverse-start retest medians also met the limit: Baseline
+`mono8-flat` Pure-stream decode (0.89x), Baseline `ref-jpeg444` fixture
+decode (1.06x), Extended `mono12-detail` reference-stream decode (1.00x)
+and Extended `mono12-smooth` frame 1 encode (0.97x).
+Individual batches exceeded 1.10x on two retests. All batches are retained.
+The final `mono12-detail` medians include the earlier three-round
+`detail-dec06-packed-eob` run on the same decoder. See `accepted.json`
+and `series.json` under `artifacts/codec-comparison/jpeg-dec06-final-six/`.
+All four formats reproduced the previous build's encoded and decoded
+hashes and pixel layouts across the 34 cases.
+
+```powershell
+.\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_baseline,jpeg_process2_4,jpeg_lossless_14,jpeg_lossless_sv1 -Cpu 4 -FrameTiming -Rounds 6 -Runs 128 -Output artifacts/codec-comparison/jpeg-six-repeat
+# Reverse-start retests used 1024 operations, or 256 for ref-jpeg444.
+# Repeat for Baseline mono8-flat/ref-jpeg444 and Extended mono12-detail/mono12-smooth.
+.\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_process2_4 -Case mono12-smooth -Cpu 4 -FrameTiming -ReferenceFirst -Rounds 3 -Runs 1024 -Output artifacts/codec-comparison/jpeg-smooth-repeat
+```
+
 The comparison reads 25 frames from the 24 radicom DICOM fixtures. All 24
 DICOM files and the regeneration manifest match the upstream SHA-256 values.
 For all 24 frames accepted by the Rust `frame` command, its exported bytes
 matched the C# input frame hash. The Rust export helper rejects packed
 YBR_FULL_422. The C# Baseline and Extended comparisons both qualified it.
-On Windows x64 the Release `--compare --verify-only` run covered all twelve
-syntaxes and 136 frame/syntax cases. 73 cases passed and the same 63 cases
-as before failed compatibility checks. The runner verified 195 operations at
-the frame API. See `artifacts/codec-comparison/all-syntax-from-dicom/comparison.jsonl`.
+On 2026-12-06 the Windows x64 Release run covered all twelve syntaxes.
+After the palette fix, both sequential JPEG encoders reject PALETTE COLOR
+before producing any frames. Two regression cases cover these expected
+rejections separately. Of the remaining 134 frame/syntax cases, 73 passed
+qualification and 61 failed. The final Release regression run passed all
+744 managed tests and 305 reference tests with zero skips.
+
+The subsequent three-round JPEG-LS check qualified 12/13 lossless cases
+and 11/12 near-lossless cases. On `ybr422`, both encoders produce the same
+compressed bytes in each syntax. Both decoders read the Pure DICOM (RGB).
+Both reject the reference DICOM (YBR_FULL_422). The other same-stream
+comparisons and both comparisons on the Pure `ybr422` files give 46 exact
+native Pixel Data pairs. The 23 encoder comparisons are byte-identical.
+Of 65 timed operations, 43 screened OK, eight require retesting and 14
+exceeded 1.20x. The largest lossless ratio was `mono8-flat` Pure-stream
+decode at 1.042/0.750 ms (1.388x). The largest near-lossless ratio was
+`ref-jls81` fixture decode at 9.628/7.031 ms (1.369x). Both JPEG-LS
+syntaxes remain open. Reports are in
+`artifacts/codec-comparison/jpegls-dec06-after-jpeg/`.
+
+```powershell
+.\benchmarks\Invoke-CodecComparison.ps1 -Format jpegls_lossless,jpegls_near_lossless -Cpu 4 -FrameTiming -Rounds 3 -Runs 63 -Output artifacts/codec-comparison/jpegls-repeat
+```
+
+| Family | Qualified cases | Encoded frames identical / compared | Native Pixel Data identical / compared | Decode inputs without two outputs |
+| --- | ---: | ---: | ---: | ---: |
+| RLE | 12/12 | 11/11 | 23/23 | 0 |
+| Classic JPEG | 34/34 | 29/29 | 63/63 | 0 |
+| JPEG-LS | 23/25 | 23/23 | 46/46 | 2 |
+| Classic JPEG 2000 | 2/25 | 0/23 | 30/48 | 0 |
+| HTJ2K | 2/38 | 0/35 | 55/70 | 3 |
+| Total | 73/134 | 63/121 | 217/250 | 5 |
+
+The five missing decoder pairs involved the reference encoder's packed
+YBR_FULL_422 inputs in JPEG-LS and HTJ2K. Four classic JPEG encoded
+photometric tags differed despite exact frame bytes. For Baseline and Extended
+on `ybr422`, both frames contain JFIF and 2:1 horizontal luma sampling.
+Pure writes YBR_FULL_422 and the reference writes RGB. For Process 14 and
+SV1 on `rgb8-odd`, both frames contain an Adobe marker and R, G and B
+component identifiers with 1:1 sampling. Pure writes RGB and the reference
+writes YBR_FULL_422. The Pure tags describe the encoded components in all
+four cases. Both decoders produce identical native Pixel Data. The post-fix
+`full-palette-fixed-verify-20261206/byte-comparisons.csv` under
+`artifacts/codec-comparison/` lists all 134 cases, first differences and
+public API errors. Compare `comparison.jsonl` for original input and output
+hashes, layouts and byte counts.
+
+The first full timing run used CPU 4, high performance power mode and three
+alternating Release rounds on the working tree at `3545a90`, including local
+JPEG optimizations. Of 195 timed operations, 113 screened OK, 51 required
+retesting and 31 exceeded their family limit. Invalid palette encodes did not
+contribute timing rows. The script's nonzero exit includes compatibility
+failures and timing flags. The pre-fix timing results are under
+`artifacts/codec-comparison/full-direct-20261206/`; the post-fix sequential
+JPEG repeat used the opposite starting order. Of its 36 operations, 31 screened
+OK, three required retesting and two exceeded 1.10x. Both misses decoded
+Extended `mono12-detail`: 0.665/0.468 ms on the Pure stream (1.422x) and
+0.670/0.490 ms on the reference stream (1.368x). See
+`artifacts/codec-comparison/jpeg-palette-fixed-20261206/summary.json`.
+
+```powershell
+.\benchmarks\Invoke-CodecComparison.ps1 -Cpu 4 -FrameTiming -Rounds 3 -Runs 10 -Output artifacts/codec-comparison/full-direct-repeat
+.\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_baseline,jpeg_process2_4 -Cpu 4 -FrameTiming -ReferenceFirst -Rounds 3 -Runs 32 -Output artifacts/codec-comparison/jpeg-palette-fixed-repeat
+```
 
 For Extended `mono12-detail`, seven reversed-start rounds at 1,024 operations
 per batch measured Pure/reference decode ratios of 1.360 and 1.403 on the
@@ -73,6 +164,89 @@ in `artifacts/codec-comparison/calibrated-tiny-final/`.
 The full timing table below predates duration calibration. Full calibrated
 performance acceptance remains open.
 
+### Classic JPEG Codec Comparison
+
+The radicom per-frame matrix on 2026-12-05 selected 35 frame/syntax cases.
+It includes Baseline YBR_FULL_422 and both frames of `mono12-smooth` as
+independent inputs. Exporting each split frame reproduced its original
+pixel SHA-256. The generated `mono16-signed` scans use predictor 2 in
+Process 14 and predictor 1 in SV1 for both workers.
+
+33 cases completed qualification. All 28 available encoder pairs had
+identical compressed bytes and all 63 same-stream decoder pairs produced
+identical native Pixel Data, including the two managed palette streams.
+At that revision the official encoder rejected lossy PALETTE COLOR in
+Baseline and Extended while PureCodecs accepted it. See Current Status for
+the subsequent rejection tests.
+The three encoded photometric tag differences listed below also persist.
+The per-case evidence is in `artifacts/codec-comparison/jpeg-radicom-verify/`.
+
+Seven Release rounds on logical CPU 4 measured 89 qualified operations
+at the public codec boundary. At the 1.10x limit, 35 screened OK, 43 need
+retesting and 11 exceeded the limit. All 11 were decodes. The highest
+ratio was Extended `mono12-detail` at 1.418x on the Pure stream and 1.396x
+on the reference stream. Process 14 `mono16-signed` reached 1.248x on
+the reference stream. This earlier build missed the 1.10x target.
+The round data and `summary.json` are under
+`artifacts/codec-comparison/jpeg-radicom-paired/`. Reproduce with:
+
+```powershell
+.\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_baseline,jpeg_process2_4,jpeg_lossless_14,jpeg_lossless_sv1 -Cpu 4 -Rounds 7 -Runs 63 -Output artifacts/codec-comparison/jpeg-radicom-repeat
+```
+
+#### Earlier dataset-level selection
+
+The calibrated Windows x64 `IDicomCodec` matrix on 2026-12-05 used logical
+CPU 4, the High Performance power plan and disabled tiered compilation.
+At the benchmark commit `74b81a3`, 20 of 30 operations screened `ok` and
+10 required a retest. The optimized sequential codec emits 8-bit scans in
+one pass using the standard Huffman tables. The decoder reuses their lookup
+tables when the complete DHT counts and symbols match. For Baseline
+`rgb8-odd`, measured current-thread decode allocation in the first pair
+fell from approximately 272 KB to 227 KB per call.
+
+All 16 JPEG profiles qualified. Both encoders produced identical payloads
+on 13/13 frames. Both decoders produced identical native Pixel Data on
+31/31 frame comparisons, including the supplied compressed inputs. The
+optimized and original managed results also matched on all these comparisons.
+Three encoded photometric tags still differ from the official encoder:
+Baseline `ybr422` writes YBR_FULL_422 versus RGB, and Process 14 and SV1
+`rgb8-odd` write RGB versus YBR_FULL_422. Both original datasets of each
+pair were cross-decoded with the benchmark's RGB conversion settings.
+The Release solution built with zero warnings and errors. All 742 managed
+and 305 reference-comparison tests passed in separate test processes.
+
+The intermediate 12-bit Extended fixture decode reached 1.212x across nine
+rounds. A six-second sampled trace attributed 19.8% exclusive time to building
+coefficient lookups and 15.1% to copying the compressed buffer. The final
+codec uses exact-length compressed inputs directly and writes single-entry
+lookup spans directly. The original profile and intermediate runs remain
+under `artifacts/codec-comparison/jpeg-frame-*/`.
+
+**Final frame performance: 29/30 operations qualified at the original 1.20x
+limit.** The table gives the highest combined Pure/reference time ratio in
+each direction across that syntax's cases.
+
+| Syntax | Encode | Decode | Qualified operations |
+| --- | ---: | ---: | ---: |
+| Baseline Process 1 | 0.886x | 1.025x | 9/9 |
+| Extended Process 2/4 | 1.012x | 1.173x | 6/7 |
+| Lossless Process 14 | 0.726x | 1.120x | 6/6 |
+| Lossless Process 14 SV1 | 0.906x | 0.978x | 8/8 |
+
+Final runs used `Invoke-CodecComparison.ps1 -Cpu 4 -FrameTiming -Rounds 3
+-Runs 126` for the four JPEG formats. Four flagged profiles received three
+reverse-start rounds each, with 252 operations per batch for `ref-jpeg444`
+and 1,024 for the other three. The remaining Extended
+`ref-jpeg-extended-12bit` decode received three more independent rounds of
+4,096 operations per batch. Their ratios were 1.282x, 1.236x and 1.254x.
+This reproducible miss keeps JPEG performance acceptance open, even though
+the ratio of the two nine-round decode medians is 1.173x. No timing exception
+was applied. The 444 ordered batches are retained under
+`artifacts/codec-comparison/jpeg-final-initial/`, `jpeg-final-retest/` and
+`jpeg-final-long/` under the same parent. The final per-operation aggregation
+is in `jpeg-final-long/combined.csv`.
+
 ### Full Benchmark Run
 
 Verified on 2026-12-04, Windows x64 / .NET 10, using the unchanged 24-file
@@ -110,7 +284,7 @@ Rows failing strict binary qualification are diagnostic only and cannot establis
 acceptance. JPEG has 28 `ok` operations and two inconclusive decode timings:
 `jpeg_baseline / mono8-flat` and `jpeg_process2_4 / rgb8-odd`. Their combined ratios
 are below 1.20x, but both retest series contain a round above 1.20x. No temporary
-limit was applied, and JPEG formal performance acceptance remains open.
+limit was applied. The current radicom matrix results are in Current Status.
 
 | Syntax | Strict pass / total | Encoded frames exact / compared | Same-stream decoded frames exact / compared | Maximum encode ratio | Maximum decode ratio | Timing ok / slow / retest |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -562,7 +736,7 @@ The `Requires=NativeReference` tests compare against the `fo-dicom.Codecs`
 native codecs. They require Windows because the reference native libraries
 corrupt the process heap on Linux, so the Linux CI gate excludes them. On
 Windows, run them with `--filter-trait "Requires=NativeReference"` instead of
-`--filter-not-trait`. The current split is 742 pure-codec tests and 305
+`--filter-not-trait`. The current split is 744 pure-codec tests and 305
 reference-comparison tests; run the two halves in separate processes, because
 mixing them in one process lets the reference heap corruption abort the host
 intermittently.

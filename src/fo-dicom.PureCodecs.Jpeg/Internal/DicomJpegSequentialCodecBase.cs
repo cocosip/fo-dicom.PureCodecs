@@ -34,6 +34,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             var jpegParameters = JpegCodecParams.From(parameters);
             ValidateEncodingParameters(jpegParameters);
             ValidateSupportedPixelData(oldPixelData);
+            if (oldPixelData.PhotometricInterpretation == PhotometricInterpretation.PaletteColor)
+            {
+                throw new DicomCodecException("Lossy JPEG cannot preserve PALETTE COLOR indices. Convert to RGB or use a lossless transfer syntax.");
+            }
             NormalizeEightBitContainerMetadata(oldPixelData, newPixelData);
 
             for (var frame = 0; frame < oldPixelData.NumberOfFrames; frame++)
@@ -105,7 +109,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 {
                     if (UsesTwelveBitPath(newPixelData))
                     {
-                        var compressed = NormalizeCompressedFrameForDecode(ToArray(oldPixelData.GetFrame(frame)));
+                        var compressed = ReadCompressedFrame(oldPixelData.GetFrame(frame));
                         if (newPixelData.SamplesPerPixel == 1)
                         {
                             var words = _frameCodec.Decode12BitMonochromeBytes(compressed, newPixelData.Width, newPixelData.Height);
@@ -129,7 +133,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                     }
 
                     var decoded = _frameCodec.Decode(
-                        NormalizeCompressedFrameForDecode(ToArray(oldPixelData.GetFrame(frame))),
+                        ReadCompressedFrame(oldPixelData.GetFrame(frame)),
                         newPixelData.Width,
                         newPixelData.Height,
                         newPixelData.SamplesPerPixel, out var jfifColor,
@@ -414,8 +418,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             return bytes;
         }
 
-        private static byte[] NormalizeCompressedFrameForDecode(byte[] frame)
+        private static byte[] ReadCompressedFrame(IByteBuffer buffer)
         {
+            var frame = buffer.Data;
+            if (frame.LongLength != buffer.Size)
+            {
+                frame = frame.AsSpan(0, checked((int)buffer.Size)).ToArray();
+            }
             var end = frame.Length - 1;
             if ((end >= 1 && frame[end] == JpegMarker.EOI && frame[end - 1] == 0xFF)
                 || (end >= 2 && frame[end] == 0 && frame[end - 1] == JpegMarker.EOI && frame[end - 2] == 0xFF))

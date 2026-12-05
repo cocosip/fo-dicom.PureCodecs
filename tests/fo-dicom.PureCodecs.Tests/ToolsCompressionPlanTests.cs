@@ -242,19 +242,14 @@ public sealed class ToolsCompressionPlanTests
     }
 
     [Fact]
-    public void CreateOutputPlan_allows_jpeg_sequential_dct_for_8_bit_palette_color()
+    public void CreateOutputPlan_skips_jpeg_sequential_dct_for_8_bit_palette_color()
     {
         var plan = CompressionPlan.Create(
             Path.Combine("dicom", "sample.dcm"),
             outputDirectory: null,
             DicomPixelDataFixtures.CreatePaletteColor8());
 
-        foreach (var syntax in new[] { DicomTransferSyntax.JPEGProcess1, DicomTransferSyntax.JPEGProcess2_4 })
-        {
-            var item = Assert.Single(plan.Items, item => item.Format.TransferSyntax == syntax);
-            Assert.False(item.IsUnsupported);
-            Assert.Null(item.SkipReason);
-        }
+        AssertSequentialJpegSkipped(plan, "JPEG sequential DCT does not support photometric interpretation PALETTE COLOR.");
     }
 
     [Theory]
