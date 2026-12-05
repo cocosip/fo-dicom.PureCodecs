@@ -8,6 +8,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         private readonly int _width;
         private readonly int _height;
         private readonly int _componentCount;
+        private readonly int _sampleMask;
         private readonly JpegLsInterleaveMode _interleaveMode;
         private readonly JpegLsTraits _traits;
 
@@ -54,6 +55,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             _height = height;
             _componentCount = componentCount;
             var precisionMaximum = (1 << bitsPerSample) - 1;
+            _sampleMask = precisionMaximum;
             if (preset != null && preset.MaximumSampleValue > precisionMaximum)
             {
                 throw new DicomCodecException("JPEG-LS preset MAXVAL exceeds the frame precision.");
@@ -102,9 +104,30 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 throw new DicomCodecException("JPEG-LS scan byte layout does not match frame dimensions.");
             }
             var encoder = new JpegLsScanEncoder(_width, _height, _componentCount, _interleaveMode, _traits);
+            if (_sampleMask < (1 << bitsAllocated) - 1)
+            {
+                return bitsAllocated == 8
+                    ? encoder.Encode(new MaskedSource<JpegLsScanEncoder.ByteSampleSource>(new JpegLsScanEncoder.ByteSampleSource(samples), _sampleMask))
+                    : encoder.Encode(new MaskedSource<JpegLsScanEncoder.WordSampleSource>(new JpegLsScanEncoder.WordSampleSource(samples), _sampleMask));
+            }
             return bitsAllocated == 8
                 ? encoder.Encode(new JpegLsScanEncoder.ByteSampleSource(samples))
                 : encoder.Encode(new JpegLsScanEncoder.WordSampleSource(samples));
+        }
+
+        private readonly struct MaskedSource<TSource> : JpegLsScanEncoder.ISampleSource
+            where TSource : struct, JpegLsScanEncoder.ISampleSource
+        {
+            private readonly TSource _source;
+            private readonly int _mask;
+
+            internal MaskedSource(TSource source, int mask)
+            {
+                _source = source;
+                _mask = mask;
+            }
+
+            public int Read(int index) => _source.Read(index) & _mask;
         }
 
         public int[] Decode(byte[] scanData)

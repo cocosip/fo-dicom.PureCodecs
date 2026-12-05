@@ -25,6 +25,31 @@ public sealed class JpegLsScanCodecTests
     }
 
     [Theory]
+    [InlineData(7, 8)]
+    [InlineData(12, 16)]
+    public void Near_lossless_encoding_ignores_unused_storage_bits(int precision, int allocated)
+    {
+        const int width = 33;
+        var mask = (1 << precision) - 1;
+        var input = Enumerable.Range(0, width * 3).Select(i => (i * 37 + 13) & mask).ToArray();
+        var bytes = new byte[input.Length * allocated / 8];
+        for (var i = 0; i < input.Length; i++)
+        {
+            var word = input[i] | (i % 2 == 0 ? ~mask : 0);
+            bytes[i * (allocated / 8)] = (byte)word;
+            if (allocated == 16) { bytes[i * 2 + 1] = (byte)(word >> 8); }
+        }
+        var codec = new JpegLsScanCodec(width, 3, 1, precision, 2);
+        var encoded = codec.EncodeBytes(bytes, allocated);
+        var decoded = codec.Decode(encoded);
+        for (var i = 0; i < input.Length; i++)
+        {
+            Assert.InRange(Math.Abs(decoded[i] - input[i]), 0, 2);
+        }
+        Assert.Equal(codec.Encode(input), encoded);
+    }
+
+    [Theory]
     [InlineData(8, 1, JpegLsInterleaveMode.None)]
     [InlineData(12, 1, JpegLsInterleaveMode.None)]
     [InlineData(8, 3, JpegLsInterleaveMode.Line)]

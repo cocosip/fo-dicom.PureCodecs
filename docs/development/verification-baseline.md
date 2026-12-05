@@ -48,8 +48,8 @@ On 2026-12-06 the Windows x64 Release run covered all twelve syntaxes.
 After the palette fix, both sequential JPEG encoders reject PALETTE COLOR
 before producing any frames. Two regression cases cover these expected
 rejections separately. Of the remaining 134 frame/syntax cases, 73 passed
-qualification and 61 failed. The final Release regression run passed all
-744 managed tests and 305 reference tests with zero skips.
+qualification and 61 failed. After the JPEG-LS unused-bit fix, the Release
+regression run passed all 746 managed tests and 306 reference tests with zero skips.
 
 The subsequent three-round JPEG-LS check qualified 12/13 lossless cases
 and 11/12 near-lossless cases. On `ybr422`, both encoders produce the same
@@ -57,12 +57,20 @@ compressed bytes in each syntax. Both decoders read the Pure DICOM (RGB).
 Both reject the reference DICOM (YBR_FULL_422). The other same-stream
 comparisons and both comparisons on the Pure `ybr422` files give 46 exact
 native Pixel Data pairs. The 23 encoder comparisons are byte-identical.
-Of 65 timed operations, 43 screened OK, eight require retesting and 14
-exceeded 1.20x. The largest lossless ratio was `mono8-flat` Pure-stream
-decode at 1.042/0.750 ms (1.388x). The largest near-lossless ratio was
-`ref-jls81` fixture decode at 9.628/7.031 ms (1.369x). Both JPEG-LS
+Of 65 timed operations on the corrected build, 28 screened OK, 22 require
+retesting and 15 exceeded 1.20x. The largest lossless ratio was `mono8-flat`
+reference-stream decode at 1.231/0.867 ms (1.420x). The largest near-lossless
+ratio was `ref-jls81` fixture decode at 13.839/9.180 ms (1.508x). Both JPEG-LS
 syntaxes remain open. Reports are in
-`artifacts/codec-comparison/jpegls-dec06-after-jpeg/`.
+`artifacts/codec-comparison/jpegls-dec06-sample-mask/`.
+
+Separate regression tests set unused high bits in alternating 7-bit and 12-bit
+samples and request a maximum pixel error of two. Before the fix, individual
+pixel errors reached 8 and 1022 respectively. The encoder now reads only the
+stored bits. Both cases produce the same scan as the clean input and every
+decoded sample is within two of the original stored value. The 12-bit public
+codec test also checks identical compressed frames against the reference and
+identical decoded pixels from both decoders on each encoder's output.
 
 ```powershell
 .\benchmarks\Invoke-CodecComparison.ps1 -Format jpegls_lossless,jpegls_near_lossless -Cpu 4 -FrameTiming -Rounds 3 -Runs 63 -Output artifacts/codec-comparison/jpegls-repeat

@@ -56,6 +56,14 @@ public sealed class JpegLsCodecRoundTripTests
         AssertMatchedEncoders(precision, near, components, 7, 9, values);
     }
 
+    [Fact]
+    public void Near_lossless_12_bit_samples_with_unused_high_bits_match_the_reference()
+    {
+        var values = Enumerable.Range(0, 64)
+            .Select(index => ((index * 997) & 0x0fff) | ((index & 1) == 0 ? 0xf000 : 0)).ToArray();
+        AssertMatchedEncoders(12, 2, 1, 8, 8, values);
+    }
+
     [Theory]
     [InlineData(8, 0)]
     [InlineData(8, 2)]
@@ -114,7 +122,8 @@ public sealed class JpegLsCodecRoundTripTests
                 for (var index = 0; index < values.Length; index++)
                 {
                     var sample = precision <= 8 ? actual[index] : actual[2 * index] | actual[2 * index + 1] << 8;
-                    Assert.InRange(Math.Abs(sample - values[index]), 0, near);
+                    var storedValue = values[index] & ((1 << precision) - 1);
+                    Assert.InRange(Math.Abs(sample - storedValue), 0, near);
                 }
             }
         }
