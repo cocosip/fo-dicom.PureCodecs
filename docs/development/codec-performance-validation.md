@@ -5,7 +5,30 @@ as a DICOM codec replacement for `fo-dicom.Codecs`. The
 [verification baseline](verification-baseline.md) records the repository's
 existing results and regression commands.
 
-## Quick Local Comparison
+## JPEG-LS Pixel Data comparison
+
+Build the C++ frame driver in this repository using an x64 Visual Studio
+Developer PowerShell. It uses the upstream MIT-licensed radicom benchmark
+source, the native codec headers and a matching Dicom.Native DLL and import
+library. Once built, the benchmark runs from this checkout.
+
+```powershell
+.\benchmarks\reference\build.ps1 -FoCodecs $foCodecsSource -NativeDll $nativeDll
+dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
+$env:DOTNET_TieredCompilation = '0'
+dotnet benchmarks/fo-dicom.PureCodecs.Benchmarks/bin/Release/net10.0/fo-dicom.PureCodecs.Benchmarks.dll --compare-jpegls-native artifacts/benchmarks-native/native-bench.exe --cpu 4 --runs 63 --output artifacts/codec-comparison/jls-native-new
+```
+
+The C++ driver calls the CharLS C API. The C# worker calls the PureCodecs frame
+codec on the identical input bytes. The settings are NEAR=0 or 3, with line
+interleave for color. Packed YBR_FULL_422 is converted to interleaved RGB once
+for both encoders. Compare the two complete codestreams and decode each with
+both implementations. The two precompressed fixtures also go through both
+decoders. Each JSONL row records the byte counts, hashes and first differing
+offset, plus the in-process median time in milliseconds. Repeat into fresh
+directories, alternating `--reference-first`. Use `--verify-only` for a byte check.
+
+## Quick DICOM package comparison
 
 Run the standalone benchmark project manually when investigating throughput
 or codec behavior. CI/CD builds the main solution and runs the regular tests

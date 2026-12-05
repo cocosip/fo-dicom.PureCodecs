@@ -6,6 +6,11 @@ internal static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args.FirstOrDefault() == "--compare-jpegls-native")
+        {
+            return CodecComparison.CompareNativeJpegLs(args[1..]);
+        }
+
         if (args.FirstOrDefault() is "--extract" or "--frame")
         {
             return ComparisonFixtureExtractor.Run(args);

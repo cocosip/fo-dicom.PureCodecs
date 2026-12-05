@@ -7,7 +7,7 @@ using FellowOakDicom.Imaging.Codec;
 
 namespace FellowOakDicom.PureCodecs.Benchmarks;
 
-internal static class CodecComparison
+internal static partial class CodecComparison
 {
     internal const double NonRleTimeLimit = 1.20;
     private static readonly DicomTransferSyntax RawSyntax = DicomTransferSyntax.ExplicitVRLittleEndian;
