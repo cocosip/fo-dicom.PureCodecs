@@ -19,15 +19,12 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             Traits = traits ?? throw new ArgumentNullException(nameof(traits));
             _quantizer = JpegLsGradientQuantizer.Create(Traits);
 
-            var initialA = Math.Max(2, (Traits.Range + 32) / 64);
-            _regularContexts = new JpegLsRegularContextState[365];
-            _regularContexts.AsSpan().Fill(new JpegLsRegularContextState(initialA));
-            _regularContexts[0] = new JpegLsRegularContextState(initialA, isRunContext: true);
+            _regularContexts = _quantizer.CreateContexts();
         }
 
         public JpegLsTraits Traits { get; }
 
-        internal sbyte[] GradientTable => _quantizer.Table;
+        internal ref sbyte ZeroGradient => ref _quantizer.ZeroGradient;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool IsRunContext(in JpegLsRegularContextState context) => context.IsRunContext;

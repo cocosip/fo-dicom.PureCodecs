@@ -5,15 +5,16 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 {
     internal struct JpegLsRegularContextState
     {
-        private int _parameter;
+        private byte _parameter;
+        private sbyte _bias;
         internal JpegLsRegularContextState(int initialA, bool isRunContext = false)
         {
             A = initialA;
             B = 0;
-            C = 0;
+            _bias = 0;
             N = 1;
             IsRunContext = isRunContext;
-            _parameter = ComputeGolombParameter(initialA, 1);
+            _parameter = (byte)ComputeGolombParameter(initialA, 1);
         }
 
         public bool IsRunContext { get; }
@@ -22,7 +23,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
         public int B { get; private set; }
 
-        public int C { get; private set; }
+        public int C => _bias;
 
         public int N { get; private set; }
 
@@ -50,7 +51,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 return 0;
             }
 
-            return 2 * B + N - 1 < 0 ? -1 : 0;
+            return (2 * B + N - 1) >> 31;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -88,13 +89,23 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             }
             A = a;
             B = b;
-            C = c;
+            _bias = (sbyte)c;
             N = n;
             var parameter = _parameter;
             if ((n << parameter) < a || (parameter != 0 && (n << (parameter - 1)) >= a))
             {
-                _parameter = ComputeGolombParameter(a, n);
+                _parameter = (byte)ComputeGolombParameter(a, n);
             }
+        }
+
+        // Until RESET, zero errors leave A, B and C unchanged and only increase N.
+        internal void AddZeroErrors(int count) => N += count;
+
+        internal void AddRepeatedErrors(int count, int error)
+        {
+            A -= count * error;
+            B += count * error;
+            N += count;
         }
     }
 }

@@ -56,6 +56,7 @@ internal static partial class CodecComparison
             pixel.PhotometricInterpretation = PhotometricInterpretation.Rgb;
         }
         var codec = new JpegLsFrameCodec();
+        var layout = new JpegLsFrameCodec.FrameLayout(pixel);
         var near = entry.Format.Syntax == DicomTransferSyntax.JPEGLSLossless ? 0 : 3;
         var runs = Math.Max(1, options.Runs);
         var failures = 0;
@@ -78,7 +79,7 @@ internal static partial class CodecComparison
             var source = $"{stem}-{operation}.input";
             var output = $"{stem}-{operation}.native";
             File.WriteAllBytes(source, bytes);
-            byte[] Invoke() => encode ? codec.EncodeFrame(pixel, bytes, near, interleave) : codec.DecodeFrame(pixel, bytes);
+            byte[] Invoke() => encode ? codec.EncodeFrame(layout, bytes, near, interleave) : codec.DecodeFrame(layout, bytes);
             (byte[] Bytes, double Ms) MeasurePure()
             {
                 var result = Invoke();

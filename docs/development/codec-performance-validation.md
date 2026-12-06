@@ -20,13 +20,18 @@ dotnet benchmarks/fo-dicom.PureCodecs.Benchmarks/bin/Release/net10.0/fo-dicom.Pu
 ```
 
 The C++ driver calls the CharLS C API. The C# worker calls the PureCodecs frame
-codec on the identical input bytes. The settings are NEAR=0 or 3, with line
+codec on the identical input bytes. Both sides prepare the pixel layout
+before starting the timer. JPEG-LS frame headers and entropy coding are
+inside the timed call. The settings are NEAR=0 or 3, with line
 interleave for color. Packed YBR_FULL_422 is converted to interleaved RGB once
 for both encoders. Compare the two complete codestreams and decode each with
 both implementations. The two precompressed fixtures also go through both
 decoders. Each JSONL row records the byte counts, hashes and first differing
 offset, plus the in-process median time in milliseconds. Repeat into fresh
-directories, alternating `--reference-first`. Use `--verify-only` for a byte check.
+three times in total, using fresh directories and `--reference-first` on
+the second round. For each fixture, syntax and operation divide the median
+C# time across rounds by the median C++ time across rounds. Each of the 71
+ratios must be at most 1.20. Use `--verify-only` for a byte check.
 
 ## Quick DICOM package comparison
 

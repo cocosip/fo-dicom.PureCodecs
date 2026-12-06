@@ -8,6 +8,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int Predict(int left, int above, int aboveLeft)
         {
+            if (aboveLeft == above) { return left; }
+            if (aboveLeft == left) { return above; }
             var difference = left - above;
             var negative = difference & (difference >> 31);
             var minimum = above + negative;

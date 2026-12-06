@@ -45,6 +45,14 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                         if (_traits.NearLossless == 0) { DecodeInterval<LosslessByteMode, TSink>(reader, scratch, rows, line, end, sink, firstComponent); }
                         else { DecodeInterval<NearByteMode, TSink>(reader, scratch, rows, line, end, sink, firstComponent); }
                     }
+                    else if (_traits.MaximumSampleValue > 4095)
+                    {
+                        if (_traits.NearLossless == 0 && (_traits.MaximumSampleValue & (_traits.MaximumSampleValue + 1)) == 0)
+                        {
+                            DecodeInterval<WideLosslessMode, TSink>(reader, scratch, rows, line, end, sink, firstComponent);
+                        }
+                        else { DecodeInterval<WideGeneralMode, TSink>(reader, scratch, rows, line, end, sink, firstComponent); }
+                    }
                     else if (_traits.NearLossless == 0 && (_traits.MaximumSampleValue & (_traits.MaximumSampleValue + 1)) == 0)
                     {
                         DecodeInterval<LosslessMode, TSink>(reader, scratch, rows, line, end, sink, firstComponent);
@@ -74,6 +82,24 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         {
             if (_interleave == JpegLsInterleaveMode.None || _components == 1)
             {
+                if (default(TMode).IsByte && _components == 1 && typeof(TSink) == typeof(ByteSampleSink))
+                {
+                    var bytes = Unsafe.As<TSink, ByteSampleSink>(ref sink).MonoBytes;
+                    if (bytes != null)
+                    {
+                        var previous = MemoryMarshal.AsBytes(scratch.AsSpan()).Slice(0, _width + 2);
+                        for (var y = start; y < end; y++)
+                        {
+                            var output = bytes.AsSpan(y * _width, _width);
+                            var corner = previous[1];
+                            DecodeLine<TMode, byte>(reader, output, ref previous[0], rows[0]);
+                            output.CopyTo(previous.Slice(1));
+                            previous[0] = corner;
+                            previous[_width + 1] = output[_width - 1];
+                        }
+                        return;
+                    }
+                }
                 for (var component = 0; component < rows.Length; component++)
                 {
                     var row = rows[component];
@@ -102,6 +128,12 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 {
                     foreach (var row in rows) { DecodeComponentLine<TMode>(reader, scratch, row); }
                 }
+                if (typeof(TSink) == typeof(ByteSampleSink)
+                    && Unsafe.As<TSink, ByteSampleSink>(ref sink).TryWriteRgb8(scratch, rows, y))
+                {
+                    foreach (var row in rows) { row.Swap(); }
+                    continue;
+                }
                 for (var component = 0; component < rows.Length; component++)
                 {
                     var row = rows[component];
@@ -122,45 +154,160 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         private void DecodeComponentLine<TMode>(JpegLsGolombCodeReader reader, int[] scratch, JpegLsRowState row)
             where TMode : struct, ICodingMode
         {
-            ref var origin = ref MemoryMarshal.GetReference(scratch.AsSpan());
-            ref var current = ref Unsafe.Add(ref origin, row.Current);
-            ref var previous = ref Unsafe.Add(ref origin, row.Previous);
+            DecodeLine<TMode, int>(reader, scratch.AsSpan(row.Current + 1, _width), ref scratch[row.Previous], row);
+        }
+
+        private void DecodeLine<TMode, TSample>(JpegLsGolombCodeReader reader, Span<TSample> output, ref TSample previous, JpegLsRowState row)
+            where TMode : struct, ICodingMode where TSample : struct
+        {
+            ref var current = ref MemoryMarshal.GetReference(output);
             var model = row.Model;
-            ref var gradients = ref MemoryMarshal.GetReference(model.GradientTable.AsSpan());
+            ref var gradients = ref model.ZeroGradient;
             ref var contexts = ref model.GetReconstructedContext(0);
-            var left = current;
-            var horizontal = Quantize<TMode>(model, ref gradients, Unsafe.Add(ref previous, 1) - previous);
+            var left = Sample(ref previous, 1);
+            var horizontal = Quantize<TMode>(model, ref gradients, left - Sample(ref previous, 0));
             reader.GetCache(out var cache, out var remaining);
             var x = 1;
             while (x <= _width)
             {
-                var above = Unsafe.Add(ref previous, x);
-                var corner = Unsafe.Add(ref previous, x - 1);
-                var next = Quantize<TMode>(model, ref gradients, Unsafe.Add(ref previous, x + 1) - above);
+                var above = Sample(ref previous, x);
+                var corner = Sample(ref previous, x - 1);
+                var next = Quantize<TMode>(model, ref gradients, Sample(ref previous, x + 1) - above);
                 var id = (next * 9 + horizontal) * 9 + Quantize<TMode>(model, ref gradients, corner - left);
                 horizontal = next;
                 if (id == 0)
                 {
                     var run = row.Scanner.DecodeRunLength(reader, _width - x + 1, ref cache, ref remaining);
-                    if (run == 1) { Unsafe.Add(ref current, x) = left; }
-                    else if (run > 1) { scratch.AsSpan(row.Current + x, run).Fill(left); }
+                    if (run == 1) { Unsafe.Add(ref current, x - 1) = ToSample<TSample>(left); }
+                    else if (run > 1) { output.Slice(x - 1, run).Fill(ToSample<TSample>(left)); }
                     x += run;
                     if (x <= _width)
                     {
-                        left = DecodeInterruption<TMode>(reader, row.Scanner, left, Unsafe.Add(ref previous, x), false, ref cache, ref remaining);
-                        Unsafe.Add(ref current, x++) = left;
+                        left = DecodeInterruption<TMode>(reader, row.Scanner, left, Sample(ref previous, x), false, ref cache, ref remaining);
+                        Unsafe.Add(ref current, x++ - 1) = ToSample<TSample>(left);
                         row.Scanner.DecrementRunIndex();
                     }
                     if (x <= _width && run != 0)
                     {
-                        horizontal = Quantize<TMode>(model, ref gradients, Unsafe.Add(ref previous, x) - Unsafe.Add(ref previous, x - 1));
+                        horizontal = Quantize<TMode>(model, ref gradients, Sample(ref previous, x) - Sample(ref previous, x - 1));
                     }
                     continue;
                 }
+                if (above == corner && next == 0 && Sample(ref previous, x + 1) == above)
+                {
+                    if (default(TMode).IsLossless && default(TMode).IsByte)
+                    {
+                        // Along a constant previous line, prediction is left and only one gradient varies.
+                        do
+                        {
+                            var count = RepeatByteSample(ref contexts, id, ref previous, x, above, left,
+                                _width - x + 1, ref cache, ref remaining);
+                            if (count > 0)
+                            {
+                                output.Slice(x - 1, count).Fill(ToSample<TSample>(left));
+                                x += count;
+                                if (x > _width || Sample(ref previous, x + 1) != above) { break; }
+                            }
+                            left = DecodeRegular<TMode>(reader, ref contexts, id, left, ref cache, ref remaining);
+                            Unsafe.Add(ref current, x - 1) = ToSample<TSample>(left);
+                            x++;
+                            if (x > _width || Sample(ref previous, x + 1) != above) { break; }
+                            id = Unsafe.Add(ref gradients, above - left);
+                        }
+                        while (id != 0);
+                        continue;
+                    }
+                    if ((cache >> 60) == 15)
+                    {
+                        var count = DecodeConstantPixels(ref contexts, id, ref previous, x, above, _width,
+                            _traits, cache, remaining);
+                        if (count != 0)
+                        {
+                            output.Slice(x - 1, count).Fill(ToSample<TSample>(left));
+                            cache <<= count;
+                            remaining -= count;
+                            x += count;
+                            continue;
+                        }
+                    }
+                }
                 left = DecodeRegular<TMode>(reader, ref contexts, id, JpegLsPredictor.Predict(left, above, corner), ref cache, ref remaining);
-                Unsafe.Add(ref current, x++) = left;
+                Unsafe.Add(ref current, x++ - 1) = ToSample<TSample>(left);
             }
             reader.SetCache(cache, remaining);
+        }
+
+        private static int DecodeConstantPixels<TSample>(ref JpegLsRegularContextState contexts, int id,
+            ref TSample previous, int x, int above, int width, JpegLsTraits traits, ulong cache, int remaining) where TSample : struct
+        {
+            ref var context = ref Unsafe.Add(ref contexts, Math.Abs(id));
+            if (context.GetGolombParameter() != 0 || context.C != 0 || context.GetErrorCorrection(0, traits.NearLossless) != 0) { return 0; }
+            var limit = Math.Min(Math.Min(remaining, 32), Math.Min(width - x + 1, traits.ResetThreshold - context.N));
+            var count = 0;
+            while (count < limit && (long)cache < 0 && Sample(ref previous, x + count + 1) == above)
+            {
+                count++;
+                cache <<= 1;
+            }
+            context.AddZeroErrors(count);
+            return count;
+        }
+
+        private static int RepeatByteSample<TSample>(ref JpegLsRegularContextState contexts, int id, ref TSample previous,
+            int x, int above, int left, int limit, ref ulong cache, ref int remaining) where TSample : struct
+        {
+            if (limit < 4 || remaining < 4 || Sample(ref previous, x + 3) != above) { return 0; }
+            var sign = id >> 31;
+            ref var context = ref Unsafe.Add(ref contexts, (id ^ sign) - sign);
+            var k = context.GetGolombParameter();
+            if (k > 1) { return 0; }
+            var prediction = Math.Min(255, Math.Max(0, left + ((context.C ^ sign) - sign)));
+            var error = ((left - prediction) ^ sign) - sign;
+            if (error != 0 && error != -1) { return 0; }
+
+            // For either error B remains in [1-N, 0] as N grows, so C is unchanged.
+            // Bound the batch to keep k, the error mapping and the RESET interval constant.
+            limit = Math.Min(limit, 64 - context.N);
+            var corrected = error;
+            if (k == 0)
+            {
+                var balance = 2 * context.B + context.N;
+                if (balance <= 0)
+                {
+                    corrected = ~corrected;
+                    if (error == 0) { limit = Math.Min(limit, 1 - balance); }
+                }
+                else if (error == -1) { limit = Math.Min(limit, balance); }
+            }
+            else if (error == 0) { limit = Math.Min(limit, context.A - context.N - 1); }
+            var bits = k == 0 && corrected == 0 ? 1 : 2;
+            var pattern = bits == 1 || (k == 1 && corrected == -1) ? ulong.MaxValue
+                : k == 1 ? 0xAAAAAAAAAAAAAAAAUL : 0x5555555555555555UL;
+            var mismatch = (uint)((cache ^ pattern) >> 32);
+            var matchingBits = mismatch == 0 ? 32 : JpegLsGolombCodeReader.CountLeadingZeros(mismatch);
+            limit = Math.Min(limit, Math.Min(remaining, matchingBits) >> (bits - 1));
+            var count = 0;
+            while (count < limit && Sample(ref previous, x + count + 1) == above) { count++; }
+            if (count == 0) { return 0; }
+            context.AddRepeatedErrors(count, error);
+            cache <<= count * bits;
+            remaining -= count * bits;
+            return count;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int Sample<TSample>(ref TSample first, int index) where TSample : struct
+        {
+            ref var sample = ref Unsafe.Add(ref first, index);
+            return typeof(TSample) == typeof(byte) ? Unsafe.As<TSample, byte>(ref sample) : Unsafe.As<TSample, int>(ref sample);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static TSample ToSample<TSample>(int sample) where TSample : struct
+        {
+            if (typeof(TSample) == typeof(int)) { return Unsafe.As<int, TSample>(ref sample); }
+            var value = (byte)sample;
+            return Unsafe.As<byte, TSample>(ref value);
         }
 
         private void DecodeSampleLine<TMode>(JpegLsGolombCodeReader reader, int[] scratch, JpegLsRowState[] rows)
@@ -168,7 +315,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         {
             ref var origin = ref MemoryMarshal.GetReference(scratch.AsSpan());
             var model = rows[0].Model;
-            ref var gradients = ref MemoryMarshal.GetReference(model.GradientTable.AsSpan());
+            ref var gradients = ref model.ZeroGradient;
             ref var contexts = ref model.GetReconstructedContext(0);
             var scanner = rows[0].Scanner;
             var x = 1;
@@ -232,8 +379,17 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             var sign = id >> 31;
             ref var context = ref Unsafe.Add(ref contexts, (id ^ sign) - sign);
             var parameter = context.GetGolombParameter();
-            prediction = Math.Max(0, Math.Min(default(TMode).IsByte ? 255 : _traits.MaximumSampleValue,
-                prediction + ((context.C ^ sign) - sign)));
+            var maximum = default(TMode).IsByte ? 255 : _traits.MaximumSampleValue;
+            prediction += (context.C ^ sign) - sign;
+            if ((uint)prediction > (uint)maximum) { prediction = maximum & ~(prediction >> 31); }
+            if (default(TMode).IsByte && default(TMode).IsLossless && parameter == 0 && (long)cache < 0
+                && context.N < 64 && context.GetErrorCorrection(0, 0) == 0)
+            {
+                cache <<= 1;
+                remaining--;
+                context.AddZeroErrors(1);
+                return prediction;
+            }
             var mapped = reader.DecodeMappedValue(parameter, default(TMode).IsByte ? 32 : _traits.Limit,
                 default(TMode).IsByte && default(TMode).IsLossless ? 8 : _traits.QuantizedBitsPerPixel, ref cache, ref remaining);
             var error = (mapped >> 1) ^ -(mapped & 1);
@@ -262,8 +418,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         private static int Quantize<TMode>(JpegLsContextModel model, ref sbyte gradients, int difference)
             where TMode : struct, ICodingMode
         {
-            // Byte modes select MAXVAL=255 before entering the scan; reconstructed differences fit this table.
-            return default(TMode).IsByte ? Unsafe.Add(ref gradients, difference + 255) : model.QuantizeReconstructedGradient(difference);
+            return typeof(TMode) == typeof(WideLosslessMode) || typeof(TMode) == typeof(WideGeneralMode)
+                ? model.QuantizeReconstructedGradient(difference) : Unsafe.Add(ref gradients, difference);
         }
 
         private interface ICodingMode { bool IsLossless { get; } bool IsByte { get; } }
@@ -271,6 +427,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         private readonly struct NearByteMode : ICodingMode { public bool IsLossless => false; public bool IsByte => true; }
         private readonly struct LosslessMode : ICodingMode { public bool IsLossless => true; public bool IsByte => false; }
         private readonly struct GeneralMode : ICodingMode { public bool IsLossless => false; public bool IsByte => false; }
+        private readonly struct WideLosslessMode : ICodingMode { public bool IsLossless => true; public bool IsByte => false; }
+        private readonly struct WideGeneralMode : ICodingMode { public bool IsLossless => false; public bool IsByte => false; }
 
         internal interface ISampleSink
         {
@@ -299,10 +457,28 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             private readonly int _components;
             private readonly int _bytesPerSample;
             private readonly bool _planar;
+            internal byte[]? MonoBytes => _components == 1 && _bytesPerSample == 1 ? _output : null;
             internal ByteSampleSink(byte[] output, int width, int height, int components, int bytesPerSample, bool planar)
             {
                 _output = output; _width = width; _height = height; _components = components; _bytesPerSample = bytesPerSample; _planar = planar;
             }
+            internal bool TryWriteRgb8(int[] scratch, JpegLsRowState[] rows, int y)
+            {
+                if (_planar || _bytesPerSample != 1 || _components != 3 || rows.Length != 3) { return false; }
+                ref var red = ref scratch[rows[0].Current + 1];
+                ref var green = ref scratch[rows[1].Current + 1];
+                ref var blue = ref scratch[rows[2].Current + 1];
+                ref var output = ref _output[y * _width * 3];
+                for (var x = 0; x < _width; x++)
+                {
+                    output = (byte)Unsafe.Add(ref red, x);
+                    Unsafe.Add(ref output, 1) = (byte)Unsafe.Add(ref green, x);
+                    Unsafe.Add(ref output, 2) = (byte)Unsafe.Add(ref blue, x);
+                    output = ref Unsafe.Add(ref output, 3);
+                }
+                return true;
+            }
+
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             private static Vector<int> LoadVector(ReadOnlySpan<int> samples, int offset)
             {

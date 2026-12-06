@@ -25,31 +25,39 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 throw new ArgumentNullException(nameof(rawFrame));
             }
 
-            ValidateSupportedPixelData(pixelData, nearLossless);
-            var expectedSamples = checked(pixelData.Width * pixelData.Height * pixelData.SamplesPerPixel);
-            if (rawFrame.Length != checked(expectedSamples * (pixelData.BitsAllocated / 8)))
+            return EncodeFrame(new FrameLayout(pixelData), rawFrame, nearLossless, interleaveMode);
+        }
+
+        internal byte[] EncodeFrame(FrameLayout layout, byte[] rawFrame, int nearLossless, JpegLsInterleaveMode interleaveMode)
+        {
+            if ((uint)nearLossless > 255)
+            {
+                throw CreateException("JPEG-LS AllowedError must be between 0 and 255.");
+            }
+            var expectedSamples = checked(layout.Width * layout.Height * layout.SamplesPerPixel);
+            if (rawFrame.Length != checked(expectedSamples * (layout.BitsAllocated / 8)))
             {
                 throw CreateException("JPEG-LS raw frame sample count does not match frame dimensions.");
             }
 
             var scanCodec = new JpegLsScanCodec(
-                pixelData.Width,
-                pixelData.Height,
-                pixelData.SamplesPerPixel,
-                pixelData.BitsStored,
+                layout.Width,
+                layout.Height,
+                layout.SamplesPerPixel,
+                layout.BitsStored,
                 nearLossless,
                 interleaveMode);
-            var scan = scanCodec.EncodeBytes(rawFrame, pixelData.BitsAllocated);
+            var scan = scanCodec.EncodeBytes(rawFrame, layout.BitsAllocated);
 
             var writer = new JpegLsMarkerWriter();
             writer.WriteStandalone(JpegLsMarker.SOI);
-            writer.WriteSegment(JpegLsMarker.SOF55, CreateStartOfFramePayload(pixelData));
+            writer.WriteSegment(JpegLsMarker.SOF55, CreateStartOfFramePayload(layout));
             // Match the reference's default headers; high precision explicitly carries its presets.
-            if (pixelData.BitsStored > 12)
+            if (layout.BitsStored > 12)
             {
-                writer.WriteSegment(JpegLsMarker.LSE, CreatePresetCodingParametersPayload(pixelData.BitsStored, nearLossless));
+                writer.WriteSegment(JpegLsMarker.LSE, CreatePresetCodingParametersPayload(layout.BitsStored, nearLossless));
             }
-            writer.WriteSegment(JpegLsMarker.SOS, CreateStartOfScanPayload(pixelData.SamplesPerPixel, nearLossless, interleaveMode));
+            writer.WriteSegment(JpegLsMarker.SOS, CreateStartOfScanPayload(layout.SamplesPerPixel, nearLossless, interleaveMode));
             writer.WriteRaw(scan);
             writer.WriteStandalone(JpegLsMarker.EOI);
             return writer.ToArray();
@@ -67,19 +75,23 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 throw new ArgumentNullException(nameof(jpegLsFrame));
             }
 
-            ValidateSupportedPixelData(targetPixelData, nearLossless: 0);
+            return DecodeFrame(new FrameLayout(targetPixelData), jpegLsFrame);
+        }
+
+        internal byte[] DecodeFrame(FrameLayout layout, byte[] jpegLsFrame)
+        {
             var parsed = ParseFrame(jpegLsFrame);
-            if (parsed.FrameInfo.Width != targetPixelData.Width || parsed.FrameInfo.Height != targetPixelData.Height)
+            if (parsed.FrameInfo.Width != layout.Width || parsed.FrameInfo.Height != layout.Height)
             {
                 throw CreateException("JPEG-LS frame dimensions do not match DICOM pixel data.");
             }
 
-            if (parsed.FrameInfo.BitsPerSample != targetPixelData.BitsStored)
+            if (parsed.FrameInfo.BitsPerSample != layout.BitsStored)
             {
                 throw CreateException("JPEG-LS frame sample precision does not match DICOM BitsStored.");
             }
 
-            if (parsed.FrameInfo.Components.Count != targetPixelData.SamplesPerPixel)
+            if (parsed.FrameInfo.Components.Count != layout.SamplesPerPixel)
             {
                 throw CreateException("JPEG-LS component count does not match DICOM SamplesPerPixel.");
             }
@@ -87,10 +99,10 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             var sampleCount = checked(parsed.FrameInfo.Width * parsed.FrameInfo.Height * parsed.FrameInfo.Components.Count);
             if (parsed.ColorTransformation == 0)
             {
-                var output = new byte[checked(sampleCount * targetPixelData.BytesAllocated)];
+                var output = new byte[checked(sampleCount * (layout.BitsAllocated / 8))];
                 DecodeScans(parsed, new JpegLsScanDecoder.ByteSampleSink(output, parsed.FrameInfo.Width, parsed.FrameInfo.Height,
-                    parsed.FrameInfo.Components.Count, targetPixelData.BytesAllocated,
-                    targetPixelData.SamplesPerPixel > 1 && targetPixelData.PlanarConfiguration == PlanarConfiguration.Planar));
+                    parsed.FrameInfo.Components.Count, (layout.BitsAllocated / 8),
+                    layout.Planar));
                 return output;
             }
             var samples = ArrayPool<int>.Shared.Rent(sampleCount);
@@ -100,9 +112,9 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 JpegLsColorTransform.ApplyInverse(samples.AsSpan(0, sampleCount), parsed.ColorTransformation, parsed.FrameInfo.BitsPerSample);
                 return SamplesToBytes(
                     samples, sampleCount,
-                    targetPixelData.BitsAllocated,
+                    layout.BitsAllocated,
                     parsed.FrameInfo.Components.Count,
-                    targetPixelData.SamplesPerPixel > 1 && targetPixelData.PlanarConfiguration == PlanarConfiguration.Planar);
+                    layout.Planar);
             }
             finally
             {
@@ -309,17 +321,17 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             throw CreateException("JPEG-LS scan references an unknown frame component.");
         }
 
-        private static byte[] CreateStartOfFramePayload(DicomPixelData pixelData)
+        private static byte[] CreateStartOfFramePayload(FrameLayout layout)
         {
-            var payload = new byte[6 + pixelData.SamplesPerPixel * 3];
-            payload[0] = (byte)pixelData.BitsStored;
-            payload[1] = (byte)(pixelData.Height >> 8);
-            payload[2] = (byte)pixelData.Height;
-            payload[3] = (byte)(pixelData.Width >> 8);
-            payload[4] = (byte)pixelData.Width;
-            payload[5] = (byte)pixelData.SamplesPerPixel;
+            var payload = new byte[6 + layout.SamplesPerPixel * 3];
+            payload[0] = (byte)layout.BitsStored;
+            payload[1] = (byte)(layout.Height >> 8);
+            payload[2] = (byte)layout.Height;
+            payload[3] = (byte)(layout.Width >> 8);
+            payload[4] = (byte)layout.Width;
+            payload[5] = (byte)layout.SamplesPerPixel;
 
-            for (var component = 0; component < pixelData.SamplesPerPixel; component++)
+            for (var component = 0; component < layout.SamplesPerPixel; component++)
             {
                 var offset = 6 + component * 3;
                 payload[offset] = (byte)(component + 1);
@@ -449,32 +461,45 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             return component * pixelCount + pixel;
         }
 
-        private static void ValidateSupportedPixelData(DicomPixelData pixelData, int nearLossless)
+        internal readonly struct FrameLayout
         {
-            if (nearLossless < 0 || nearLossless > 255)
-            {
-                throw CreateException("JPEG-LS AllowedError must be between 0 and 255.");
-            }
+            public readonly int Width;
+            public readonly int Height;
+            public readonly int SamplesPerPixel;
+            public readonly int BitsAllocated;
+            public readonly int BitsStored;
+            public readonly bool Planar;
 
-            if (pixelData.SamplesPerPixel != 1 && pixelData.SamplesPerPixel != 3)
+            public FrameLayout(DicomPixelData pixelData)
             {
-                throw CreateException($"JPEG-LS does not support SamplesPerPixel {pixelData.SamplesPerPixel}.");
-            }
+                Width = pixelData.Width;
+                Height = pixelData.Height;
+                SamplesPerPixel = pixelData.SamplesPerPixel;
+                BitsAllocated = pixelData.BitsAllocated;
+                BitsStored = pixelData.BitsStored;
+                Planar = SamplesPerPixel == 3 && pixelData.PlanarConfiguration == PlanarConfiguration.Planar;
 
-            if (pixelData.BitsAllocated != 8 && pixelData.BitsAllocated != 16)
-            {
-                throw CreateException($"JPEG-LS does not support BitsAllocated {pixelData.BitsAllocated}.");
-            }
+                if (SamplesPerPixel != 1 && SamplesPerPixel != 3)
+                {
+                    throw CreateException($"JPEG-LS does not support SamplesPerPixel {SamplesPerPixel}.");
+                }
 
-            if (pixelData.BitsStored < 2 || pixelData.BitsStored > pixelData.BitsAllocated)
-            {
-                throw CreateException($"JPEG-LS BitsStored {pixelData.BitsStored} is not supported.");
-            }
+                if (BitsAllocated != 8 && BitsAllocated != 16)
+                {
+                    throw CreateException($"JPEG-LS does not support BitsAllocated {BitsAllocated}.");
+                }
 
-            if (pixelData.PhotometricInterpretation == PhotometricInterpretation.YbrPartial422
-                || pixelData.PhotometricInterpretation == PhotometricInterpretation.YbrPartial420)
-            {
-                throw CreateException($"Photometric Interpretation {pixelData.PhotometricInterpretation} is not supported by JPEG-LS.");
+                if (BitsStored < 2 || BitsStored > BitsAllocated)
+                {
+                    throw CreateException($"JPEG-LS BitsStored {BitsStored} is not supported.");
+                }
+
+                var photometric = pixelData.PhotometricInterpretation;
+                if (photometric == PhotometricInterpretation.YbrPartial422
+                    || photometric == PhotometricInterpretation.YbrPartial420)
+                {
+                    throw CreateException($"Photometric Interpretation {photometric} is not supported by JPEG-LS.");
+                }
             }
         }
 

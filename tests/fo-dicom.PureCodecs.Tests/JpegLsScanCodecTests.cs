@@ -7,6 +7,38 @@ public sealed class JpegLsScanCodecTests
 {
     [Theory]
     [InlineData(0)]
+    [InlineData(3)]
+    public void Flat_byte_rows_preserve_pixels_across_context_resets_and_row_boundaries(int near)
+    {
+        var random = new Random(87167);
+        foreach (var width in new[] { 1, 31, 64, 129, 513 })
+        {
+            const int height = 35;
+            var pixels = new byte[width * height];
+            for (var y = 0; y < height; y++)
+            {
+                var row = pixels.AsSpan(y * width, width);
+                row.Fill(y % 3 == 0 ? (byte)0 : (byte)255);
+                for (var x = random.Next(12); x < width; x += random.Next(4, 87))
+                {
+                    row.Slice(x, Math.Min(width - x, random.Next(1, 35))).Fill((byte)random.Next(256));
+                }
+            }
+            var codec = new JpegLsScanCodec(width, height, 1, 8, near);
+            var encoded = codec.EncodeBytes(pixels, 8);
+            var decoded = new byte[pixels.Length];
+            codec.DecodeInto(new ArraySegment<byte>(encoded), new JpegLsScanDecoder.ByteSampleSink(decoded, width, height, 1, 1, false), 0);
+            var integers = codec.Decode(encoded);
+            for (var i = 0; i < pixels.Length; i++)
+            {
+                Assert.Equal(integers[i], (int)decoded[i]);
+                Assert.InRange(Math.Abs(pixels[i] - decoded[i]), 0, near);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
     [InlineData(2)]
     public void Byte_run_search_matches_scalar_stream_at_vector_and_near_boundaries(int near)
     {

@@ -8,6 +8,27 @@ in `artifacts`, rather than adding dated reports or experiment diaries.
 
 ## Current Status
 
+The Windows x64 JPEG-LS frame comparison against the repository's C++ CharLS
+driver passed all 71 operations at the 1.20x limit. Each of the three rounds
+covered 25 cases with OS scheduling, tiered compilation disabled and 63 timed
+calls per side. The runner prepared the DICOM pixel layout before timing on
+both sides. The second round measured C++ first.
+
+| JPEG-LS operation | Cases | Highest C# / C++ ratio across three-round medians | Fixture | C# / C++ ms |
+| --- | ---: | ---: | --- | ---: |
+| Lossless encode | 12 | 1.1090 | `mono8-flat` | 0.9017 / 0.8131 |
+| Lossless decode | 25 | 1.1768 | `mono8-flat`, C++ stream | 0.7195 / 0.6114 |
+| Near-lossless encode | 11 | 1.1800 | `mono12-smooth-frame-0` | 0.4871 / 0.4128 |
+| Near-lossless decode | 23 | 1.1693 | `mono8-flat`, C++ stream | 0.7758 / 0.6635 |
+
+Every round produced 23 byte-identical codestream pairs and 48 byte-identical
+decoded pixel pairs, including both precompressed fixtures. The two encoders
+received the same converted RGB bytes for packed YBR422. The maximum absolute
+sample error against the input was 0 for lossless and 3 for NEAR=3. All
+213 individual round ratios also met 1.20x. The raw reports are in
+`artifacts/codec-comparison/jls-bounded-final/round-{1,2,3}/frames.jsonl`.
+The Release solution test run passed all 1,054 tests.
+
 On Windows x64, all 92 classic JPEG encode and decode timings on the radicom
 matrix meet 1.10x through the public codec API. The highest ratios below use
 all valid process rounds on the final decoder for each operation.

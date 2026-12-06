@@ -160,6 +160,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 return (prediction + errorValue) & _losslessMask;
             }
             var value = prediction + errorValue * _quantizationFactor;
+            if ((uint)value <= (uint)MaximumSampleValue) { return value; }
 
             if (value < -NearLossless)
             {

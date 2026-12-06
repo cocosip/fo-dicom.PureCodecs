@@ -74,14 +74,11 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 var length = bits == 0 ? 0 : reader.ReadBits(bits, ref cache, ref remaining);
                 return length <= remainingInLine ? length : throw new InvalidOperationException("JPEG-LS run length exceeds the remaining line length.");
             }
-            reader.SetCache(cache, remaining);
-            var result = DecodeRunLengthAfterOne(reader, remainingInLine);
-            reader.GetCache(out cache, out remaining);
-            return result;
+            return DecodeRunLengthAfterOne(reader, remainingInLine, ref cache, ref remaining);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private int DecodeRunLengthAfterOne(JpegLsGolombCodeReader reader, int remainingInLine)
+        private int DecodeRunLengthAfterOne(JpegLsGolombCodeReader reader, int remainingInLine, ref ulong cache, ref int remaining)
         {
             var runLength = 0;
             var runIndex = RunIndex;
@@ -101,19 +98,13 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                     return remainingInLine;
                 }
             }
-            while (reader.ReadBit() == 1);
+            while (reader.ReadBit(ref cache, ref remaining) == 1);
 
             RunIndex = runIndex;
-            return runLength + ReadRunRemainder(reader, remainingInLine - runLength, RunIndexBitCounts[runIndex]);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int ReadRunRemainder(JpegLsGolombCodeReader reader, int remainingInLine, int bitCount)
-        {
-            var runLength = bitCount == 0 ? 0 : reader.ReadBits(bitCount);
-            return runLength > remainingInLine
-                ? throw new InvalidOperationException("JPEG-LS run length exceeds the remaining line length.")
-                : runLength;
+            var bits = RunIndexBitCounts[runIndex];
+            if (bits != 0) { runLength += reader.ReadBits(bits, ref cache, ref remaining); }
+            return runLength <= remainingInLine ? runLength
+                : throw new InvalidOperationException("JPEG-LS run length exceeds the remaining line length.");
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

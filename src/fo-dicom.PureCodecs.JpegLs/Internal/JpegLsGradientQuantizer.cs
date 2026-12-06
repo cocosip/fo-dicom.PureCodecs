@@ -10,8 +10,26 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         private readonly int _offset;
         private readonly bool _saturatedTails;
         private readonly bool _fullRange;
+        private short[]? _encodingErrors;
+        private readonly JpegLsRegularContextState[] _initialContexts;
 
-        internal sbyte[] Table => _gradients;
+        internal ref sbyte ZeroGradient => ref _gradients[_offset];
+
+        internal JpegLsRegularContextState[] CreateContexts() => (JpegLsRegularContextState[])_initialContexts.Clone();
+
+        internal short[] GetEncodingErrors()
+        {
+            var errors = System.Threading.Volatile.Read(ref _encodingErrors);
+            if (errors != null) { return errors; }
+            var maximum = _traits.MaximumSampleValue;
+            errors = new short[2 * maximum + 1];
+            for (var i = 0; i < errors.Length; i++)
+            {
+                errors[i] = (short)_traits.ComputeErrorValue(i - maximum);
+            }
+            System.Threading.Volatile.Write(ref _encodingErrors, errors);
+            return errors;
+        }
 
         public static JpegLsGradientQuantizer Create(JpegLsTraits traits)
         {
@@ -32,14 +50,31 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         public JpegLsGradientQuantizer(JpegLsTraits traits)
         {
             _traits = traits;
+            var initialA = Math.Max(2, (traits.Range + 32) / 64);
+            _initialContexts = new JpegLsRegularContextState[365];
+            _initialContexts.AsSpan().Fill(new JpegLsRegularContextState(initialA));
+            _initialContexts[0] = new JpegLsRegularContextState(initialA, isRunContext: true);
             // Saturated tails need no table; cap unusual custom thresholds as well.
             _fullRange = traits.MaximumSampleValue <= 4095;
             _offset = _fullRange ? traits.MaximumSampleValue : System.Math.Min(traits.Threshold3, 4095);
             _saturatedTails = _offset >= traits.Threshold3;
             _gradients = new sbyte[2 * _offset + 1];
-            for (var index = 0; index < _gradients.Length; index++)
+            var first = 0;
+            FillThrough(-traits.Threshold3, -4);
+            FillThrough(-traits.Threshold2, -3);
+            FillThrough(-traits.Threshold1, -2);
+            FillThrough(-traits.NearLossless - 1, -1);
+            FillThrough(traits.NearLossless, 0);
+            FillThrough(traits.Threshold1 - 1, 1);
+            FillThrough(traits.Threshold2 - 1, 2);
+            FillThrough(traits.Threshold3 - 1, 3);
+            FillThrough(_offset, 4);
+
+            void FillThrough(int gradient, sbyte value)
             {
-                _gradients[index] = (sbyte)Quantize(index - _offset);
+                var end = Math.Max(0, Math.Min(_gradients.Length, gradient + _offset + 1));
+                _gradients.AsSpan(first, end - first).Fill(value);
+                first = end;
             }
         }
 

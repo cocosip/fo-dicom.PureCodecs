@@ -39,25 +39,31 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int DecodeMappedValue(int parameter, int limit, int quantizedBitsPerPixel)
         {
-            return DecodeMappedValue(parameter, limit, quantizedBitsPerPixel, ref _currentByte, ref _bitsRemaining);
+            return DecodeMappedValueSlow(parameter, limit, quantizedBitsPerPixel);
         }
 
         internal void GetCache(out ulong value, out int remaining)
         {
-            value = _currentByte;
             remaining = _bitsRemaining;
+            value = remaining == 0 ? 0 : _currentByte << (64 - remaining);
         }
 
         internal void SetCache(ulong value, int remaining)
         {
-            _currentByte = value;
+            _currentByte = value >> (64 - remaining);
             _bitsRemaining = remaining;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal int ReadBit(ref ulong cache, ref int remaining)
         {
-            if (remaining != 0) { return (int)(cache >> --remaining) & 1; }
+            if (remaining != 0)
+            {
+                var bit = (int)(cache >> 63);
+                cache <<= 1;
+                remaining--;
+                return bit;
+            }
             SetCache(cache, remaining);
             var value = ReadBit();
             GetCache(out cache, out remaining);
@@ -70,7 +76,9 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             if ((uint)count <= 31 && count <= remaining)
             {
                 remaining -= count;
-                return (int)((cache >> remaining) & ((1u << count) - 1));
+                var bits = (int)((cache >> 32) >> (32 - count));
+                cache <<= count;
+                return bits;
             }
             SetCache(cache, remaining);
             var value = ReadBitsSlow(count);
@@ -81,15 +89,23 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal int DecodeMappedValue(int parameter, int limit, int quantizedBitsPerPixel, ref ulong cache, ref int remaining)
         {
-            var head = (uint)((cache << (64 - remaining)) >> 32);
-            if (remaining != 0 && head != 0)
+            if (parameter == 0 && (long)cache < 0)
+            {
+                cache <<= 1;
+                remaining--;
+                return 0;
+            }
+            var head = (uint)(cache >> 32);
+            if (head != 0)
             {
                 var zeros = CountLeadingZeros(head);
                 var length = zeros + 1 + parameter;
                 if (length <= remaining && zeros < limit - quantizedBitsPerPixel - 1)
                 {
                     remaining -= length;
-                    return (zeros << parameter) | (int)((cache >> remaining) & ((1u << parameter) - 1));
+                    var low = (int)(cache >> (64 - length)) & ((1 << parameter) - 1);
+                    cache <<= length;
+                    return (zeros << parameter) | low;
                 }
             }
             SetCache(cache, remaining);
@@ -187,7 +203,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int CountLeadingZeros(uint value)
+        internal static int CountLeadingZeros(uint value)
         {
             return value == 0 ? 32 : 1054 - (int)(BitConverter.DoubleToInt64Bits(value) >> 52);
         }
@@ -256,6 +272,34 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                     _currentByte = word;
                     _position += 8;
                     _bitsRemaining = 64;
+                    return;
+                }
+                // Collect complete stuffed pairs without reading across the next marker.
+                var offset = _position;
+                ulong packed = 0;
+                var bits = 0;
+                while (offset < _position + 8)
+                {
+                    var octet = _bytes[offset];
+                    if (octet == 255)
+                    {
+                        if (offset + 1 >= _position + 8 || _bytes[offset + 1] >= 128) { break; }
+                        packed = (packed << 15) | (0x7F80u + _bytes[offset + 1]);
+                        bits += 15;
+                        offset += 2;
+                    }
+                    else
+                    {
+                        packed = (packed << 8) | octet;
+                        bits += 8;
+                        offset++;
+                    }
+                }
+                if (bits != 0)
+                {
+                    _position = offset;
+                    _bitsRemaining = bits;
+                    _currentByte = packed;
                     return;
                 }
             }

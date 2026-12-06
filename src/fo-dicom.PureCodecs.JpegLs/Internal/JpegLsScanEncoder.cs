@@ -14,10 +14,14 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         private readonly int _components;
         private readonly JpegLsInterleaveMode _interleave;
         private readonly JpegLsTraits _traits;
+        private readonly short[] _encodingErrors;
 
         internal JpegLsScanEncoder(int width, int height, int components, JpegLsInterleaveMode interleave, JpegLsTraits traits)
         {
             _width = width; _height = height; _components = components; _interleave = interleave; _traits = traits;
+            _encodingErrors = traits.NearLossless != 0 && traits.MaximumSampleValue <= 4095
+                ? JpegLsGradientQuantizer.Create(traits).GetEncodingErrors()
+                : Array.Empty<short>();
         }
 
         internal byte[] Encode<TSource>(TSource input) where TSource : struct, ISampleSource
@@ -33,6 +37,14 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                 {
                     if (_traits.NearLossless == 0) { EncodeRows<LosslessByteMode, TSource>(writer, scratch, rows, input); }
                     else { EncodeRows<NearByteMode, TSource>(writer, scratch, rows, input); }
+                }
+                else if (_traits.MaximumSampleValue > 4095)
+                {
+                    if (_traits.NearLossless == 0 && (_traits.MaximumSampleValue & (_traits.MaximumSampleValue + 1)) == 0)
+                    {
+                        EncodeRows<WideLosslessMode, TSource>(writer, scratch, rows, input);
+                    }
+                    else { EncodeRows<WideGeneralMode, TSource>(writer, scratch, rows, input); }
                 }
                 else if (_traits.NearLossless == 0 && (_traits.MaximumSampleValue & (_traits.MaximumSampleValue + 1)) == 0)
                 {
@@ -94,7 +106,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             ref var current = ref Unsafe.Add(ref origin, row.Current);
             ref var previous = ref Unsafe.Add(ref origin, row.Previous);
             var model = row.Model;
-            ref var gradients = ref MemoryMarshal.GetReference(model.GradientTable.AsSpan());
+            ref var gradients = ref model.ZeroGradient;
             ref var contexts = ref model.GetReconstructedContext(0);
             var left = current;
             var horizontal = Quantize<TMode>(model, ref gradients, Unsafe.Add(ref previous, 1) - previous);
@@ -136,7 +148,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         {
             ref var origin = ref MemoryMarshal.GetReference(scratch.AsSpan());
             var model = rows[0].Model;
-            ref var gradients = ref MemoryMarshal.GetReference(model.GradientTable.AsSpan());
+            ref var gradients = ref model.ZeroGradient;
             ref var contexts = ref model.GetReconstructedContext(0);
             var scanner = rows[0].Scanner;
             var source = y * _width * 3;
@@ -207,7 +219,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             var sign = id >> 31;
             ref var context = ref Unsafe.Add(ref contexts, (id ^ sign) - sign);
             var maximum = default(TMode).IsByte ? 255 : _traits.MaximumSampleValue;
-            prediction = Math.Max(0, Math.Min(maximum, prediction + ((context.C ^ sign) - sign)));
+            prediction += (context.C ^ sign) - sign;
+            if ((uint)prediction > (uint)maximum) { prediction = maximum & ~(prediction >> 31); }
             var difference = sample - prediction;
             var error = ComputeError<TMode>((difference ^ sign) - sign);
             var parameter = context.GetGolombParameter();
@@ -216,7 +229,7 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             writer.EncodeMappedValue(parameter, mapped, default(TMode).IsByte ? 32 : _traits.Limit,
                 default(TMode).IsByte && default(TMode).IsLossless ? 8 : _traits.QuantizedBitsPerPixel);
             context.Update(error, default(TMode).IsLossless ? 0 : _traits.NearLossless, default(TMode).IsByte ? 64 : _traits.ResetThreshold);
-            return Reconstruct<TMode>(prediction, (error ^ sign) - sign);
+            return default(TMode).IsLossless ? sample & maximum : Reconstruct<TMode>(prediction, (error ^ sign) - sign);
         }
 
         private int EncodeInterruption<TMode>(JpegLsGolombCodeWriter writer, JpegLsRunModeScanner scanner, int sample, int left, int above, bool sampleInterleaved)
@@ -233,7 +246,12 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int ComputeError<TMode>(int difference) where TMode : struct, ICodingMode
         {
-            if (!default(TMode).IsLossless) { return _traits.ComputeErrorValue(difference); }
+            if (!default(TMode).IsLossless)
+            {
+                var index = difference + _traits.MaximumSampleValue;
+                return (uint)index < (uint)_encodingErrors.Length
+                    ? _encodingErrors[index] : _traits.ComputeErrorValue(difference);
+            }
             if (default(TMode).IsByte) { return (sbyte)difference; }
             var maximum = _traits.MaximumSampleValue;
             var half = (maximum + 1) >> 1;
@@ -252,8 +270,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         private static int Quantize<TMode>(JpegLsContextModel model, ref sbyte gradients, int difference)
             where TMode : struct, ICodingMode
         {
-            // Byte modes select MAXVAL=255 before entering the scan; reconstructed differences fit this table.
-            return default(TMode).IsByte ? Unsafe.Add(ref gradients, difference + 255) : model.QuantizeReconstructedGradient(difference);
+            return typeof(TMode) == typeof(WideLosslessMode) || typeof(TMode) == typeof(WideGeneralMode)
+                ? model.QuantizeReconstructedGradient(difference) : Unsafe.Add(ref gradients, difference);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -274,6 +292,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         private readonly struct NearByteMode : ICodingMode { public bool IsLossless => false; public bool IsByte => true; }
         private readonly struct LosslessMode : ICodingMode { public bool IsLossless => true; public bool IsByte => false; }
         private readonly struct GeneralMode : ICodingMode { public bool IsLossless => false; public bool IsByte => false; }
+        private readonly struct WideLosslessMode : ICodingMode { public bool IsLossless => true; public bool IsByte => false; }
+        private readonly struct WideGeneralMode : ICodingMode { public bool IsLossless => false; public bool IsByte => false; }
 
         internal interface ISampleSource { int Read(int index); }
         internal readonly struct Int32SampleSource : ISampleSource
@@ -292,6 +312,18 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
 
             internal int CountRun(int start, int count, int step, int value, int near)
             {
+                if (near == 0 && step == 1)
+                {
+                    ref var first = ref _samples[start];
+                    var pattern = (uint)value * 0x01010101u;
+                    var length = 0;
+                    while (length <= count - 4 && Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref first, length)) == pattern)
+                    {
+                        length += 4;
+                    }
+                    while (length < count && Unsafe.Add(ref first, length) == value) { length++; }
+                    return length;
+                }
                 if (Math.Abs(Read(start) - value) > near) { return 0; }
                 var run = 1;
                 if (step == 1 && Vector.IsHardwareAccelerated && count - run >= Vector<byte>.Count)
