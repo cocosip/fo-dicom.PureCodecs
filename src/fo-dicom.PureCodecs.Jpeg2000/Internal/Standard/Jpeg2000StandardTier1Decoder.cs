@@ -7,44 +7,28 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
     {
         private const int ContextZeroCodingStart = 0;
         private const int ContextSignCodingStart = 9;
-        private const int ContextMagnitudeRefinementStart = 14;
         private const int ContextRunLength = 17;
         private const int ContextUniform = 18;
         private const int Tier1FractionalBits = 6;
-        private const uint Significant = 0x0001;
-        private const uint Refined = 0x0002;
-        private const uint Visited = 0x0004;
-        private const uint SigN = 0x0010;
-        private const uint SigS = 0x0020;
-        private const uint SigW = 0x0040;
-        private const uint SigE = 0x0080;
-        private const uint SigNW = 0x0100;
-        private const uint SigNE = 0x0200;
-        private const uint SigSW = 0x0400;
-        private const uint SigSE = 0x0800;
-        private const uint SigNeighbors = SigN | SigS | SigW | SigE | SigNW | SigNE | SigSW | SigSE;
-        private const uint Sign = 0x1000;
-        private const uint SignN = 0x2000;
-        private const uint SignS = 0x4000;
-        private const uint SignW = 0x8000;
-        private const uint SignE = 0x10000;
+        // Six rows of three significance bits give each stripe column its 3x3 windows
+        // and one halo row at each end. Each window's center is bit 4.
+        private const uint Center = 1u << 4;
+        private const uint AllCenters = Center | (Center << 3) | (Center << 6) | (Center << 9);
+        private const uint Neighborhood = 0x1FF;
+        private const uint StripeNeighborhood = (1u << 18) - 1;
+        private const int VisitedShift = 18;
+        private const int RefinedShift = 22;
+        private const int SignShift = 26;
 
         private readonly int _width;
         private readonly int _height;
         private readonly int _stride;
         private readonly int[] _data;
         private readonly uint[] _flags;
-        private readonly int _orientation;
-        private readonly int _generatorOrientation;
+        private readonly byte[] _zeroCoding;
         private readonly byte _codeBlockStyle;
-        private static readonly byte[] ZeroCodingContexts = BuildZeroCodingContexts();
+        private static readonly byte[][] ZeroCodingContexts = BuildZeroCodingContexts();
         private static readonly int[] SignCodingTables = BuildSignCodingTables();
-        /// <summary>
-        /// Amount of significant samples per four-row stripe, so passes can skip stripes that
-        /// cannot code anything while producing the identical code-block coefficients.
-        /// </summary>
-        private readonly int[] _stripeSignificant;
-        private readonly int[] _stripeNeighborSignificant;
         private Jpeg2000StandardMqDecoder? _mq;
         private Jpeg2000RawBitReader? _raw;
         private int _bitPlane;
@@ -54,13 +38,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             _width = width;
             _height = height;
             _stride = width + 2;
-            _orientation = orientation;
-            _generatorOrientation = orientation == 1 ? 2 : orientation == 2 ? 1 : orientation;
+            _zeroCoding = ZeroCodingContexts[orientation == 1 ? 2 : orientation == 2 ? 1 : orientation];
             _codeBlockStyle = codeBlockStyle;
-            _data = new int[(width + 2) * (height + 2)];
-            _flags = new uint[(width + 2) * (height + 2)];
-            _stripeSignificant = new int[(height + 3) / 4];
-            _stripeNeighborSignificant = new int[(height + 3) / 4];
+            _data = new int[width * height];
+            _flags = new uint[_stride * (((height + 3) / 4) + 2)];
         }
 
         public int[] Decode(byte[] bytes, int passCount, int bitPlaneCount)
@@ -156,11 +137,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 _raw = new Jpeg2000RawBitReader(segment.Data);
                 for (var segmentPass = 0; segmentPass < segment.PassCount && _bitPlane >= 0; segmentPass++)
                 {
-                    if (passType == 0 || (passType == 2 && pass == 0))
-                    {
-                        ClearVisited();
-                    }
-
                     var raw = IsLazyPass(_bitPlane, maxBitPlane, passType);
                     switch (passType)
                     {
@@ -220,11 +196,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var maxBitPlane = bitPlaneCount + Tier1FractionalBits - 1;
             for (_bitPlane = maxBitPlane; _bitPlane >= 0 && pass < passCount;)
             {
-                if (passType == 0 || (passType == 2 && pass == 0))
-                {
-                    ClearVisited();
-                }
-
                 var raw = IsLazyPass(_bitPlane, maxBitPlane, passType);
                 switch (passType)
                 {
@@ -269,214 +240,160 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private void DecodeSignificancePropagation(bool raw)
         {
-            var flagsArray = _flags;
-            var stride = _stride;
-            var width = _width;
-            var height = _height;
-            var active = _stripeNeighborSignificant;
-            for (var stripe = 0; stripe < height; stripe += 4)
+            var mq = Mq;
+            var flags = _flags;
+            for (var y = 0; y < _height; y += 4)
             {
-                if (active[stripe >> 2] == 0)
+                var rows = Math.Min(4, _height - y);
+                var first = ((y / 4) + 1) * _stride + 1;
+                for (var x = 0; x < _width; x++)
                 {
-                    continue;
-                }
-
-                var rows = height - stripe < 4 ? height - stripe : 4;
-                var baseIndex = ((stripe + 1) * stride) + 1;
-                for (var x = 0; x < width; x++)
-                {
-                    var index = baseIndex + x;
-                    for (var dy = 0; dy < rows; dy++, index += stride)
+                    var index = first + x;
+                    var column = flags[index];
+                    if ((column & StripeNeighborhood) == 0 || (column & AllCenters) == AllCenters)
                     {
-                        var y = stripe + dy;
-                        var flags = flagsArray[index];
-                        if ((flags & Significant) != 0 || (flags & SigNeighbors) == 0)
+                        continue;
+                    }
+
+                    for (var row = 0; row < rows; row++)
+                    {
+                        var window = (column >> (3 * row)) & Neighborhood;
+                        if (window == 0 || (window & Center) != 0)
                         {
                             continue;
                         }
 
-                        var bit = DecodeBit(GetZeroCodingContext(flags), raw);
-                        flagsArray[index] |= Visited;
-                        if (bit != 0)
+                        column |= 1u << (VisitedShift + row);
+                        if ((raw ? Raw.ReadBit() : mq.Decode(_zeroCoding[window])) != 0)
                         {
-                            SetSignificant(x, y, index, raw);
+                            SetSignificant(ref column, index, row, (y + row) * _width + x, raw);
                         }
                     }
+
+                    flags[index] = column;
                 }
             }
         }
 
         private void DecodeMagnitudeRefinement(bool raw)
         {
-            var flagsArray = _flags;
+            var mq = Mq;
+            var flags = _flags;
             var data = _data;
-            var stride = _stride;
-            var width = _width;
-            var height = _height;
-            var significant = _stripeSignificant;
-            for (var stripe = 0; stripe < height; stripe += 4)
+            var half = (1 << _bitPlane) >> 1;
+            for (var y = 0; y < _height; y += 4)
             {
-                if (significant[stripe >> 2] == 0)
+                var rows = Math.Min(4, _height - y);
+                var first = ((y / 4) + 1) * _stride + 1;
+                for (var x = 0; x < _width; x++)
                 {
-                    continue;
-                }
-
-                var rows = height - stripe < 4 ? height - stripe : 4;
-                var baseIndex = ((stripe + 1) * stride) + 1;
-                for (var x = 0; x < width; x++)
-                {
-                    var index = baseIndex + x;
-                    for (var dy = 0; dy < rows; dy++, index += stride)
+                    var index = first + x;
+                    var column = flags[index];
+                    if ((column & AllCenters) == 0)
                     {
-                        var flags = flagsArray[index];
-                        if ((flags & Significant) == 0 || (flags & Visited) != 0)
+                        continue;
+                    }
+
+                    for (var row = 0; row < rows; row++)
+                    {
+                        var window = (column >> (3 * row)) & Neighborhood;
+                        if ((window & Center) == 0 || (column & (1u << (VisitedShift + row))) != 0)
                         {
                             continue;
                         }
 
-                        var bit = DecodeBit(GetMagnitudeContext(flags), raw);
-                        var value = HalfStep();
-                        if (data[index] < 0)
-                        {
-                            data[index] += bit != 0 ? -value : value;
-                        }
-                        else
-                        {
-                            data[index] += bit != 0 ? value : -value;
-                        }
-
-                        flagsArray[index] |= Refined;
+                        var refined = 1u << (RefinedShift + row);
+                        var context = (column & refined) != 0 ? 16 : window == Center ? 14 : 15;
+                        var bit = raw ? Raw.ReadBit() : mq.Decode(context);
+                        var offset = (y + row) * _width + x;
+                        var value = data[offset];
+                        data[offset] = value + (((value < 0) == (bit == 1)) ? -half : half);
+                        column |= refined;
                     }
+
+                    flags[index] = column;
                 }
             }
         }
 
         private void DecodeCleanup()
         {
-            var flagsArray = _flags;
-            var stride = _stride;
-            var width = _width;
-            var height = _height;
-            var significantStripes = _stripeSignificant;
             var mq = Mq;
-            for (var stripe = 0; stripe < height; stripe += 4)
+            var flags = _flags;
+            for (var y = 0; y < _height; y += 4)
             {
-                var stripeRows = height - stripe < 4 ? height - stripe : 4;
-                if (significantStripes[stripe >> 2] >= stripeRows * width)
+                var rows = Math.Min(4, _height - y);
+                var first = ((y / 4) + 1) * _stride + 1;
+                for (var x = 0; x < _width; x++)
                 {
-                    continue;
-                }
-
-                var canRunLengthStripe = stripe + 3 < height;
-                var baseIndex = ((stripe + 1) * stride) + 1;
-                for (var x = 0; x < width; x++)
-                {
-                    var columnIndex = baseIndex + x;
-                    var canRunLength = canRunLengthStripe;
-                    if (canRunLength)
+                    var index = first + x;
+                    var column = flags[index];
+                    var row = 0;
+                    if (column == 0 && rows == 4)
                     {
-                        var index = columnIndex;
-                        for (var dy = 0; dy < 4; dy++, index += stride)
+                        if (mq.Decode(ContextRunLength) == 0)
                         {
-                            var flags = flagsArray[index];
-                            if ((flags & (Visited | Significant | SigNeighbors)) != 0)
+                            continue;
+                        }
+
+                        row = (mq.Decode(ContextUniform) << 1) | mq.Decode(ContextUniform);
+                        SetSignificant(ref column, index, row, (y + row) * _width + x, raw: false);
+                        row++;
+                    }
+
+                    if ((column & AllCenters) != AllCenters)
+                    {
+                        for (; row < rows; row++)
+                        {
+                            var window = (column >> (3 * row)) & Neighborhood;
+                            if ((window & Center) == 0 && (column & (1u << (VisitedShift + row))) == 0
+                                && mq.Decode(_zeroCoding[window]) != 0)
                             {
-                                canRunLength = false;
-                                break;
+                                SetSignificant(ref column, index, row, (y + row) * _width + x, raw: false);
                             }
                         }
                     }
 
-                    if (canRunLength && mq.Decode(ContextRunLength) == 0)
-                    {
-                        continue;
-                    }
-
-                    var runLength = -1;
-                    if (canRunLength)
-                    {
-                        runLength = (mq.Decode(ContextUniform) << 1) | mq.Decode(ContextUniform);
-                    }
-
-                    var sampleIndex = columnIndex;
-                    for (var dy = 0; dy < stripeRows; dy++, sampleIndex += stride)
-                    {
-                        if (canRunLength && dy < runLength)
-                        {
-                            continue;
-                        }
-
-                        var y = stripe + dy;
-                        var flags = flagsArray[sampleIndex];
-                        if ((flags & Visited) != 0 || (flags & Significant) != 0)
-                        {
-                            flagsArray[sampleIndex] &= ~Visited;
-                            continue;
-                        }
-
-                        var significant = canRunLength && dy == runLength
-                            ? 1
-                            : mq.Decode(GetZeroCodingContext(flags));
-                        if (significant != 0)
-                        {
-                            SetSignificant(x, y, sampleIndex, raw: false);
-                        }
-
-                        flagsArray[sampleIndex] &= ~Visited;
-                    }
+                    flags[index] = column & ~(15u << VisitedShift);
                 }
             }
         }
 
-        private void SetSignificant(int x, int y, int index, bool raw)
+        private void SetSignificant(ref uint column, int index, int row, int dataIndex, bool raw)
         {
-            var entry = SignCodingTables[(int)(((_flags[index] >> 4) & 0x0F) | ((_flags[index] >> 9) & 0xF0))];
+            var flags = _flags;
+            var window = column >> (3 * row);
+            var signBits = column >> (SignShift + row);
+            var horizontalShift = SignShift + row + 1;
+            // Cardinal significance bits occupy 1, 3, 5, 7 in the sign-context index.
+            // The corresponding signs occupy 4 (north), 0 (west), 2 (east), 6 (south).
+            var lookup = (window & 0xAA) | ((signBits & 1) << 4) | ((signBits & 4) << 4)
+                | ((flags[index - 1] >> horizontalShift) & 1)
+                | (((flags[index + 1] >> horizontalShift) & 1) << 2);
+            var entry = SignCodingTables[lookup];
             var sign = raw ? Raw.ReadBit() : Mq.Decode(entry & 0xFF) ^ (entry >> 8);
             var value = OnePlusHalfStep();
-            if (sign != 0)
+            _data[dataIndex] = sign != 0 ? -value : value;
+
+            var center = Center << (3 * row);
+            var signFlag = (uint)sign << horizontalShift;
+            column |= center | signFlag;
+            flags[index - 1] |= center << 1;
+            flags[index + 1] |= center >> 1;
+            if (row == 0 && (_codeBlockStyle & 0x08) == 0)
             {
-                _flags[index] |= Sign;
-                value = -value;
+                var above = index - _stride;
+                flags[above] |= (center << 12) | (signFlag << 4);
+                flags[above - 1] |= center << 13;
+                flags[above + 1] |= center << 11;
             }
-
-            _data[index] = value;
-            _flags[index] |= Significant;
-            var stripe = y >> 2;
-            _stripeSignificant[stripe]++;
-            _stripeNeighborSignificant[stripe] = 1;
-            if (stripe > 0)
+            else if (row == 3)
             {
-                _stripeNeighborSignificant[stripe - 1] = 1;
+                var below = index + _stride;
+                flags[below] |= (center >> 12) | (signFlag >> 4);
+                flags[below - 1] |= center >> 11;
+                flags[below + 1] |= center >> 13;
             }
-
-            if (stripe + 1 < _stripeNeighborSignificant.Length)
-            {
-                _stripeNeighborSignificant[stripe + 1] = 1;
-            }
-
-            UpdateNeighbors(x, y, index);
-        }
-
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        private int DecodeBit(int context, bool raw)
-        {
-            return raw ? Raw.ReadBit() : Mq.Decode(context);
-        }
-
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        private int GetZeroCodingContext(uint flags)
-        {
-            return ZeroCodingContexts[(_generatorOrientation << 8) | ((int)(flags >> 4) & 0xFF)];
-        }
-
-        private static int GetMagnitudeContext(uint flags)
-        {
-            if ((flags & Refined) != 0)
-            {
-                return ContextMagnitudeRefinementStart + 2;
-            }
-
-            return (flags & SigNeighbors) != 0 ? ContextMagnitudeRefinementStart + 1 : ContextMagnitudeRefinementStart;
         }
 
         private static int InitZeroCodingContext(int f, int orient)
@@ -545,53 +462,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return ContextZeroCodingStart + n;
         }
 
-        /// <summary>
-        /// Spreads the eight neighbour-significance flag bits into the table lookup layout.
-        /// </summary>
-        private static int ZeroCodingLookup(int source)
-        {
-            var value = 0;
-            if ((source & 0x10) != 0) value |= 1 << 0;
-            if ((source & 0x01) != 0) value |= 1 << 1;
-            if ((source & 0x20) != 0) value |= 1 << 2;
-            if ((source & 0x04) != 0) value |= 1 << 3;
-            if ((source & 0x08) != 0) value |= 1 << 5;
-            if ((source & 0x40) != 0) value |= 1 << 6;
-            if ((source & 0x02) != 0) value |= 1 << 7;
-            if ((source & 0x80) != 0) value |= 1 << 8;
-            return value;
-        }
-
-        private static int SignCodingLookup(uint flags)
-        {
-            var value = 0;
-            if ((flags & SigW) != 0)
-            {
-                value |= 1 << 3;
-                if ((flags & SignW) != 0) value |= 1 << 0;
-            }
-
-            if ((flags & SigN) != 0)
-            {
-                value |= 1 << 1;
-                if ((flags & SignN) != 0) value |= 1 << 4;
-            }
-
-            if ((flags & SigE) != 0)
-            {
-                value |= 1 << 5;
-                if ((flags & SignE) != 0) value |= 1 << 2;
-            }
-
-            if ((flags & SigS) != 0)
-            {
-                value |= 1 << 7;
-                if ((flags & SignS) != 0) value |= 1 << 6;
-            }
-
-            return value;
-        }
-
         private static int Bit(int value, int bit)
         {
             return (value & (1 << bit)) != 0 ? 1 : 0;
@@ -619,41 +489,29 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return one | (one >> 1);
         }
 
-        private static byte[] BuildZeroCodingContexts()
+        private static byte[][] BuildZeroCodingContexts()
         {
-            var values = new byte[1024];
-            for (var generatorOrientation = 0; generatorOrientation < 4; generatorOrientation++)
+            var values = new byte[4][];
+            for (var orientation = 0; orientation < values.Length; orientation++)
             {
-                for (var source = 0; source < 256; source++)
+                var contexts = new byte[512];
+                for (var window = 0; window < contexts.Length; window++)
                 {
-                    values[(generatorOrientation << 8) | source] =
-                        (byte)InitZeroCodingContext(ZeroCodingLookup(source), generatorOrientation);
+                    contexts[window] = (byte)InitZeroCodingContext(window, orientation);
                 }
+
+                values[orientation] = contexts;
             }
 
             return values;
         }
 
-        /// <summary>
-        /// Packs the sign context in the low byte and the sign prediction in the high byte for
-        /// every combination of the four cardinal significance and sign flags.
-        /// </summary>
         private static int[] BuildSignCodingTables()
         {
             var values = new int[256];
-            for (var source = 0; source < values.Length; source++)
+            for (var lookup = 0; lookup < values.Length; lookup++)
             {
-                var flags = 0u;
-                if ((source & 0x01) != 0) flags |= SigN;
-                if ((source & 0x02) != 0) flags |= SigS;
-                if ((source & 0x04) != 0) flags |= SigW;
-                if ((source & 0x08) != 0) flags |= SigE;
-                if ((source & 0x10) != 0) flags |= SignN;
-                if ((source & 0x20) != 0) flags |= SignS;
-                if ((source & 0x40) != 0) flags |= SignW;
-                if ((source & 0x80) != 0) flags |= SignE;
-                var lookup = SignCodingLookup(flags);
-                values[source] = InitSignCodingContext(lookup) | (InitSignPrediction(lookup) << 8);
+                values[lookup] = InitSignCodingContext(lookup) | (InitSignPrediction(lookup) << 8);
             }
 
             return values;
@@ -722,59 +580,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return horizontal > 0 || (horizontal == 0 && vertical > 0) ? 0 : 1;
         }
 
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        private int HalfStep()
-        {
-            return (1 << _bitPlane) >> 1;
-        }
-
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        private void UpdateNeighbors(int x, int y, int index)
-        {
-            var negative = (_flags[index] & Sign) != 0;
-            if (!IsVerticallyCausalStripeBoundary(y))
-            {
-                Mark(index - _stride, SigS, negative ? SignS : 0);
-                _flags[index - _stride - 1] |= SigSE;
-                _flags[index - _stride + 1] |= SigSW;
-            }
-
-            Mark(index + _stride, SigN, negative ? SignN : 0);
-            Mark(index - 1, SigE, negative ? SignE : 0);
-            Mark(index + 1, SigW, negative ? SignW : 0);
-            _flags[index + _stride - 1] |= SigNE;
-            _flags[index + _stride + 1] |= SigNW;
-        }
-
-        private bool IsVerticallyCausalStripeBoundary(int y)
-        {
-            return (_codeBlockStyle & 0x08) != 0 && (y & 3) == 0;
-        }
-
         private void ResetMqContexts()
         {
             Mq.ResetContexts();
             Mq.SetContextState(ContextUniform, 46);
             Mq.SetContextState(ContextRunLength, 3);
             Mq.SetContextState(ContextZeroCodingStart, 4);
-        }
-
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        private void Mark(int index, uint significantFlag, uint signFlag)
-        {
-            _flags[index] |= significantFlag;
-            if (signFlag != 0)
-            {
-                _flags[index] |= signFlag;
-            }
-        }
-
-        private void ClearVisited()
-        {
-            for (var i = 0; i < _flags.Length; i++)
-            {
-                _flags[i] &= ~Visited;
-            }
         }
 
         private bool IsLazyPass(int bitPlane, int maxBitPlane, int passType)
@@ -790,26 +601,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private int[] GetResult(bool preserveFractionalBits)
         {
-            var result = new int[_width * _height];
-            for (var y = 0; y < _height; y++)
+            var result = new int[_data.Length];
+            if (preserveFractionalBits)
             {
-                for (var x = 0; x < _width; x++)
+                Array.Copy(_data, result, result.Length);
+            }
+            else
+            {
+                for (var index = 0; index < result.Length; index++)
                 {
-                    var value = _data[ToIndex(x, y)];
-                    result[(y * _width) + x] = preserveFractionalBits
-                        ? value
-                        : value >= 0
-                        ? value >> Tier1FractionalBits
-                        : -((-value) >> Tier1FractionalBits);
+                    var value = _data[index];
+                    result[index] = value >= 0 ? value >> Tier1FractionalBits : -((-value) >> Tier1FractionalBits);
                 }
             }
 
             return result;
-        }
-
-        private int ToIndex(int x, int y)
-        {
-            return (y + 1) * _stride + (x + 1);
         }
 
         private Jpeg2000StandardMqDecoder Mq

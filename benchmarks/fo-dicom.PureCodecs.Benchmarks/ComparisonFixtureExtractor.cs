@@ -6,7 +6,7 @@ using FellowOakDicom;
 using FellowOakDicom.Imaging;
 using FellowOakDicom.Imaging.Codec;
 using FellowOakDicom.IO.Buffer;
-using FellowOakDicom.Imaging.NativeCodec;
+using FellowOakDicom.PureCodecs;
 
 namespace FellowOakDicom.PureCodecs.Benchmarks;
 
@@ -27,7 +27,7 @@ internal static class ComparisonFixtureExtractor
         try
         {
             new DicomSetupBuilder().RegisterServices(services => services.AddFellowOakDicom()
-                .AddTranscoderManager<NativeTranscoderManager>()).SkipValidation().Build();
+                .AddTranscoderManager<PureTranscoderManager>()).SkipValidation().Build();
             if (args is ["--frame", var input, var frame, var output] &&
                 int.TryParse(frame, NumberStyles.None, CultureInfo.InvariantCulture, out var index))
             {

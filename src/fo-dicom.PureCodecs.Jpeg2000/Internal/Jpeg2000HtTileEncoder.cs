@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using FellowOakDicom.Imaging;
 using FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard;
@@ -23,18 +24,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
 
             var isSigned = pixelData.PixelRepresentation == PixelRepresentation.Signed;
-            var components = ReadComponentSamples(frame, pixelData.SamplesPerPixel, pixelData.BitsAllocated, codingBitDepth, isSigned);
-            ApplyForwardLevelShift(components, codingBitDepth, isSigned);
-            if (components.Length == 3)
-            {
-                ApplyForwardRct(components);
-            }
+            var components = ReadReversibleComponents(frame, pixelData.SamplesPerPixel, pixelData.BitsAllocated, codingBitDepth, isSigned);
 
             var encodedComponents = new List<List<List<Jpeg2000EncodedBlock>>>(components.Length);
+            var geometry = CreateBlockGeometry(pixelData, codingBitDepth, decompositionLevels);
+            var exponents = Jpeg2000ReversibleBiboGains.CreateReversibleExponentBits(codingBitDepth, components.Length == 3, decompositionLevels);
             foreach (var component in components)
             {
-                var coefficients = Jpeg2000StandardWavelet.Forward53HighThroughput(component, pixelData.Width, pixelData.Height, decompositionLevels, 0, 0);
-                encodedComponents.Add(BuildHtCodeBlocksByResolution(coefficients, pixelData.Width, pixelData.Height, codingBitDepth, components.Length == 3, decompositionLevels));
+                Jpeg2000StandardWavelet.Forward53InPlace(component, pixelData.Width, pixelData.Height, decompositionLevels, 0, 0);
+                encodedComponents.Add(BuildHtCodeBlocksByResolution(component, pixelData.Width, geometry, exponents));
             }
 
             return EncodePacketsByResolution(encodedComponents, progressionOrder, decompositionLevels);
@@ -53,22 +51,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
 
             var isSigned = pixelData.PixelRepresentation == PixelRepresentation.Signed;
-            var components = ReadComponentSamples(frame, pixelData.SamplesPerPixel, pixelData.BitsAllocated, codingBitDepth, isSigned);
-            var values = Jpeg2000HtColorTransform.CreateNormalizedIrreversibleComponents(
-                components,
-                codingBitDepth,
-                isSigned,
-                applyColorTransform: components.Length == 3);
+            var values = ReadIrreversibleComponents(frame, pixelData.SamplesPerPixel, pixelData.BitsAllocated, codingBitDepth, isSigned);
 
             var encodedComponents = new List<List<List<Jpeg2000EncodedBlock>>>(values.Length);
+            var geometry = CreateBlockGeometry(pixelData, codingBitDepth, decompositionLevels);
             foreach (var component in values)
             {
-                Jpeg2000StandardIrreversibleWavelet.Forward97HighThroughput(
+                Jpeg2000StandardIrreversibleWavelet.Forward97HighThroughputInPlace(
                     component,
                     pixelData.Width,
                     pixelData.Height,
                     decompositionLevels);
-                encodedComponents.Add(BuildHtIrreversibleCodeBlocksByResolution(component, pixelData.Width, pixelData.Height, codingBitDepth, decompositionLevels, encodedSteps));
+                encodedComponents.Add(BuildHtIrreversibleCodeBlocksByResolution(component, pixelData.Width, geometry, decompositionLevels, encodedSteps));
             }
 
             return EncodePacketsByResolution(encodedComponents, progressionOrder, decompositionLevels);
@@ -81,23 +75,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
         private static byte[][] EncodePacketsByResolution(IReadOnlyList<List<List<Jpeg2000EncodedBlock>>> components, Jpeg2000ProgressionOrder progressionOrder, int decompositionLevels)
         {
+            var precinctBlocks = GroupBlocksByPrecinct(components);
             var bytesByResolution = new List<byte>[decompositionLevels + 1];
             for (var i = 0; i < bytesByResolution.Length; i++)
             {
                 bytesByResolution[i] = new List<byte>();
             }
 
-            foreach (var packet in EnumeratePackets(components, progressionOrder, decompositionLevels))
+            foreach (var packet in EnumeratePackets(precinctBlocks, progressionOrder, decompositionLevels))
             {
-                var blocks = components[packet.ComponentIndex][packet.ResolutionLevel];
-                if (blocks.Count == 0)
-                {
-                    bytesByResolution[packet.ResolutionLevel].Add(0);
-                    continue;
-                }
-
-                var packetBlocks = FilterPrecinct(blocks, packet.PrecinctIndex);
-                bytesByResolution[packet.ResolutionLevel].AddRange(EncodeHighThroughputPacket(packetBlocks));
+                WriteHighThroughputPacket(
+                    bytesByResolution[packet.ResolutionLevel],
+                    precinctBlocks[packet.ComponentIndex][packet.ResolutionLevel][packet.PrecinctIndex]);
             }
 
             var result = new byte[bytesByResolution.Length][];
@@ -128,12 +117,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return result;
         }
 
-        private static byte[] EncodeHighThroughputPacket(IReadOnlyList<Jpeg2000EncodedBlock> blocks)
+        private static void WriteHighThroughputPacket(List<byte> output, IReadOnlyList<Jpeg2000EncodedBlock> blocks)
         {
             blocks = blocks ?? Array.Empty<Jpeg2000EncodedBlock>();
             var bands = SplitBands(blocks);
             var header = new Jpeg2000PacketBitWriter();
-            var body = new List<byte>();
             var coded = false;
             var skippedSubbands = 0;
 
@@ -233,25 +221,24 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     }
                 }
 
-                foreach (var block in band.Blocks)
-                {
-                    if (block.PassCount > 0 && block.Data.Length > 0)
-                    {
-                        body.AddRange(block.Data);
-                    }
-                }
             }
 
             if (!coded)
             {
-                return new byte[] { 0 };
+                output.Add(0);
+                return;
             }
 
             header.Align();
-            var bytes = new List<byte>(header.Bytes.Count + body.Count);
-            bytes.AddRange(header.Bytes);
-            bytes.AddRange(body);
-            return bytes.ToArray();
+            output.AddRange(header.Bytes);
+            foreach (var band in bands)
+            foreach (var block in band.Blocks)
+            {
+                if (block.PassCount > 0 && block.Data.Length > 0)
+                {
+                    output.AddRange(block.Data);
+                }
+            }
         }
 
         private static List<HtPacketBand> SplitBands(IReadOnlyList<Jpeg2000EncodedBlock> blocks)
@@ -287,28 +274,51 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return bits;
         }
 
-        private static IReadOnlyList<Jpeg2000EncodedBlock> FilterPrecinct(IReadOnlyList<Jpeg2000EncodedBlock> blocks, int precinct)
+        private static List<Jpeg2000EncodedBlock>[][][] GroupBlocksByPrecinct(
+            IReadOnlyList<List<List<Jpeg2000EncodedBlock>>> components)
         {
-            var filtered = new List<Jpeg2000EncodedBlock>();
-            foreach (var block in blocks)
+            var result = new List<Jpeg2000EncodedBlock>[components.Count][][];
+            for (var componentIndex = 0; componentIndex < components.Count; componentIndex++)
             {
-                if (block.Precinct == precinct)
+                result[componentIndex] = new List<Jpeg2000EncodedBlock>[components[componentIndex].Count][];
+                for (var resolution = 0; resolution < components[componentIndex].Count; resolution++)
                 {
-                    filtered.Add(block);
+                    var blocks = components[componentIndex][resolution];
+                    var maxPrecinct = 0;
+                    foreach (var block in blocks)
+                    {
+                        maxPrecinct = Math.Max(maxPrecinct, block.Precinct);
+                    }
+
+                    var groups = new List<Jpeg2000EncodedBlock>[maxPrecinct + 1];
+                    for (var precinct = 0; precinct < groups.Length; precinct++)
+                    {
+                        groups[precinct] = new List<Jpeg2000EncodedBlock>();
+                    }
+
+                    foreach (var block in blocks)
+                    {
+                        groups[block.Precinct].Add(block);
+                    }
+
+                    result[componentIndex][resolution] = groups;
                 }
             }
 
-            return filtered;
+            return result;
         }
 
-        private static IEnumerable<Jpeg2000PacketModel> EnumeratePackets(IReadOnlyList<List<List<Jpeg2000EncodedBlock>>> components, Jpeg2000ProgressionOrder progressionOrder, int decompositionLevels)
+        private static IEnumerable<Jpeg2000PacketModel> EnumeratePackets(
+            List<Jpeg2000EncodedBlock>[][][] components,
+            Jpeg2000ProgressionOrder progressionOrder,
+            int decompositionLevels)
         {
             switch (progressionOrder)
             {
                 case Jpeg2000ProgressionOrder.LRCP:
                     for (var layer = 0; layer < 1; layer++)
                     for (var resolution = 0; resolution <= decompositionLevels; resolution++)
-                    for (var component = 0; component < components.Count; component++)
+                    for (var component = 0; component < components.Length; component++)
                     for (var precinct = 0; precinct <= MaxPrecinct(components, resolution, component); precinct++)
                     {
                         if (HasPrecinct(components[component][resolution], precinct))
@@ -321,7 +331,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 case Jpeg2000ProgressionOrder.RPCL:
                     for (var resolution = 0; resolution <= decompositionLevels; resolution++)
                     for (var precinct = 0; precinct <= MaxPrecinct(components, resolution); precinct++)
-                    for (var component = 0; component < components.Count; component++)
+                    for (var component = 0; component < components.Length; component++)
                     for (var layer = 0; layer < 1; layer++)
                     {
                         if (HasPrecinct(components[component][resolution], precinct))
@@ -332,7 +342,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
                     yield break;
                 default:
-                    foreach (var packet in Jpeg2000ProgressionOrderIterator.Enumerate(progressionOrder, 1, decompositionLevels + 1, components.Count, 1))
+                    foreach (var packet in Jpeg2000ProgressionOrderIterator.Enumerate(progressionOrder, 1, decompositionLevels + 1, components.Length, 1))
                     {
                         yield return packet;
                     }
@@ -341,197 +351,135 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
         }
 
-        private static bool HasPrecinct(IReadOnlyList<Jpeg2000EncodedBlock> blocks, int precinct)
+        private static bool HasPrecinct(List<Jpeg2000EncodedBlock>[] precincts, int precinct)
         {
-            if (blocks.Count == 0 && precinct == 0)
-            {
-                return true;
-            }
-
-            foreach (var block in blocks)
-            {
-                if (block.Precinct == precinct)
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            return precincts.Length == 1 && precinct == 0 && precincts[0].Count == 0
+                || precinct < precincts.Length && precincts[precinct].Count != 0;
         }
 
-        private static int MaxPrecinct(IReadOnlyList<List<List<Jpeg2000EncodedBlock>>> components, int resolution, int? component = null)
+        private static int MaxPrecinct(List<Jpeg2000EncodedBlock>[][][] components, int resolution, int? component = null)
         {
             var max = 0;
             var c0 = component ?? 0;
-            var c1 = component ?? components.Count - 1;
+            var c1 = component ?? components.Length - 1;
             for (var c = c0; c <= c1; c++)
             {
-                foreach (var block in components[c][resolution])
-                {
-                    if (block.Precinct > max)
-                    {
-                        max = block.Precinct;
-                    }
-                }
+                max = Math.Max(max, components[c][resolution].Length - 1);
             }
 
             return max;
         }
 
-        private static List<List<Jpeg2000EncodedBlock>> BuildHtCodeBlocksByResolution(int[] coefficients, int width, int height, int precision, bool usesMultipleComponentTransform, int decompositionLevels)
+        private static Jpeg2000StandardComponent CreateBlockGeometry(DicomPixelData pixel, int precision, int levels)
         {
-            var result = new List<List<Jpeg2000EncodedBlock>>();
-            for (var resolution = 0; resolution <= decompositionLevels; resolution++)
-            {
-                result.Add(BuildHtCodeBlocksForResolution(coefficients, width, height, precision, resolution, usesMultipleComponentTransform, decompositionLevels));
-            }
-
-            return result;
-        }
-
-        private static List<Jpeg2000EncodedBlock> BuildHtCodeBlocksForResolution(int[] coefficients, int width, int height, int precision, int resolution, bool usesMultipleComponentTransform, int decompositionLevels)
-        {
-            var blocks = new List<Jpeg2000EncodedBlock>();
-            var component = new Jpeg2000StandardComponent(0, 0, 0, width, height, decompositionLevels, precision, isSigned: true);
+            var component = new Jpeg2000StandardComponent(0, 0, 0, pixel.Width, pixel.Height, levels, precision, isSigned: true, allocateCoefficients: false);
             component.BuildCodeBlocks(CodeBlockWidth, CodeBlockHeight);
-            foreach (var precinct in component.GetPrecincts(resolution))
+            return component;
+        }
+
+        private static List<List<Jpeg2000EncodedBlock>> BuildHtCodeBlocksByResolution(int[] coefficients, int width, Jpeg2000StandardComponent component, int[] exponents)
+        {
+            return Jpeg2000BlockProcessing.Encode(component, (block, band, resolution, precinct) =>
             {
-                foreach (var band in component.GetBands(resolution, precinct))
+                var kMax = exponents[Jpeg2000QuantizationTable.SubbandIndex(resolution, band.Orientation)] - 1;
+                var missingMostSignificantBits = kMax - 1;
+                var shift = 31 - kMax;
+                byte[] data;
+                var scaled = ArrayPool<int>.Shared.Rent(block.Width * block.Height);
+                try
                 {
-                    var kMax = Jpeg2000ReversibleBiboGains.BandKmax(
-                        precision,
-                        usesMultipleComponentTransform,
-                        decompositionLevels,
-                        resolution,
-                        band.Orientation);
-                    var missingMostSignificantBits = kMax - 1;
-                    var shift = 31 - kMax;
-                    var scaled = AllocateBlockBuffer(band.CodeBlocks);
-                    foreach (var block in band.CodeBlocks)
+                    var combined = 0;
+                    for (var y = 0; y < block.Height; y++)
                     {
-                        var anyNonZero = false;
-                        for (var y = 0; y < block.Height; y++)
+                        var source = ((block.Y0 + y) * width) + block.X0;
+                        var target = y * block.Width;
+                        for (var x = 0; x < block.Width; x++)
                         {
-                            var source = ((block.Y0 + y) * width) + block.X0;
-                            var target = y * block.Width;
-                            for (var x = 0; x < block.Width; x++)
-                            {
-                                var value = coefficients[source + x];
-                                if (value != 0)
-                                {
-                                    anyNonZero = true;
-                                }
+                            var value = coefficients[source + x];
+                            combined |= value;
 
-                                var sign = value < 0 ? unchecked((int)0x80000000) : 0;
-                                scaled[target + x] = sign | (Math.Abs(value) << shift);
-                            }
+                            var sign = value < 0 ? unchecked((int)0x80000000) : 0;
+                            scaled[target + x] = sign | (Math.Abs(value) << shift);
                         }
-
-                        var data = anyNonZero
-                            ? Jpeg2000HtStandardCleanupPassEncoder.Encode(scaled, block.Width, block.Height, missingMostSignificantBits)
-                            : Array.Empty<byte>();
-                        blocks.Add(new Jpeg2000EncodedBlock(
-                            block.LocalX,
-                            block.LocalY,
-                            band.CodeBlockCountX,
-                            band.CodeBlockCountY,
-                            data.Length == 0 ? 0 : missingMostSignificantBits,
-                            data.Length == 0 ? 0 : 1,
-                            data,
-                            data.Length == 0 ? Array.Empty<int>() : new[] { data.Length },
-                            data.Length == 0 ? Array.Empty<byte[]>() : new[] { data },
-                            resolution,
-                            block.Orientation,
-                            precinct));
                     }
+
+                    data = combined != 0
+                        ? Jpeg2000HtStandardCleanupPassEncoder.Encode(scaled, block.Width, block.Height, missingMostSignificantBits)
+                        : Array.Empty<byte>();
                 }
-            }
-
-            return blocks;
-        }
-
-        private static int[] AllocateBlockBuffer(List<Jpeg2000StandardCodeBlock> codeBlocks)
-        {
-            var size = 1;
-            foreach (var block in codeBlocks)
-            {
-                var area = block.Width * block.Height;
-                if (area > size)
+                finally
                 {
-                    size = area;
+                    ArrayPool<int>.Shared.Return(scaled);
                 }
-            }
 
-            return new int[size];
+                return new Jpeg2000EncodedBlock(
+                    block.LocalX,
+                    block.LocalY,
+                    band.CodeBlockCountX,
+                    band.CodeBlockCountY,
+                    data.Length == 0 ? 0 : missingMostSignificantBits,
+                    data.Length == 0 ? 0 : 1,
+                    data,
+                    data.Length == 0 ? Array.Empty<int>() : new[] { data.Length },
+                    data.Length == 0 ? Array.Empty<byte[]>() : new[] { data },
+                    resolution,
+                    block.Orientation,
+                    precinct);
+            });
         }
 
-        private static List<List<Jpeg2000EncodedBlock>> BuildHtIrreversibleCodeBlocksByResolution(double[] coefficients, int width, int height, int precision, int decompositionLevels, ushort[] encodedSteps)
+        private static List<List<Jpeg2000EncodedBlock>> BuildHtIrreversibleCodeBlocksByResolution(float[] coefficients, int width, Jpeg2000StandardComponent component, int decompositionLevels, ushort[] encodedSteps)
         {
-            var result = new List<List<Jpeg2000EncodedBlock>>();
-            for (var resolution = 0; resolution <= decompositionLevels; resolution++)
+            return Jpeg2000BlockProcessing.Encode(component, (block, band, resolution, precinct) =>
             {
-                result.Add(BuildHtIrreversibleCodeBlocksForResolution(coefficients, width, height, precision, resolution, decompositionLevels, encodedSteps));
-            }
-
-            return result;
-        }
-
-        private static List<Jpeg2000EncodedBlock> BuildHtIrreversibleCodeBlocksForResolution(double[] coefficients, int width, int height, int precision, int resolution, int decompositionLevels, ushort[] encodedSteps)
-        {
-            var blocks = new List<Jpeg2000EncodedBlock>();
-            var component = new Jpeg2000StandardComponent(0, 0, 0, width, height, decompositionLevels, precision, isSigned: true);
-            component.BuildCodeBlocks(CodeBlockWidth, CodeBlockHeight);
-            foreach (var precinct in component.GetPrecincts(resolution))
-            {
-                foreach (var band in component.GetBands(resolution, precinct))
+                var stepIndex = Jpeg2000QuantizationTable.SubbandIndex(resolution, band.Orientation);
+                var encodedStep = stepIndex >= 0 && stepIndex < encodedSteps.Length ? encodedSteps[stepIndex] : encodedSteps[encodedSteps.Length - 1];
+                var kMax = Jpeg2000HtIrreversibleQuantization.Kmax(encodedStep, guardBits: 1);
+                var delta = Jpeg2000HtIrreversibleQuantization.DecodeDelta(encodedStep, band.Orientation, kMax);
+                var deltaInv = delta > 0 ? 1.0f / (float)delta : 1.0f;
+                var missingMostSignificantBits = Math.Max(0, kMax - 1);
+                var threshold = 1u << (30 - missingMostSignificantBits);
+                byte[] data;
+                var scaled = ArrayPool<int>.Shared.Rent(block.Width * block.Height);
+                try
                 {
-                    var stepIndex = Jpeg2000QuantizationTable.SubbandIndex(resolution, band.Orientation);
-                    var encodedStep = stepIndex >= 0 && stepIndex < encodedSteps.Length ? encodedSteps[stepIndex] : encodedSteps[encodedSteps.Length - 1];
-                    var kMax = Jpeg2000HtIrreversibleQuantization.Kmax(encodedStep, guardBits: 1);
-                    var delta = Jpeg2000HtIrreversibleQuantization.DecodeDelta(encodedStep, band.Orientation, kMax);
-                    var deltaInv = delta > 0 ? 1.0 / delta : 1.0;
-                    var missingMostSignificantBits = Math.Max(0, kMax - 1);
-                    var threshold = 1u << (30 - missingMostSignificantBits);
-                    var scaled = AllocateBlockBuffer(band.CodeBlocks);
-                    foreach (var block in band.CodeBlocks)
+                    var combined = 0;
+                    for (var y = 0; y < block.Height; y++)
                     {
-                        var anySignificant = false;
-                        for (var y = 0; y < block.Height; y++)
+                        var source = ((block.Y0 + y) * width) + block.X0;
+                        var target = y * block.Width;
+                        for (var x = 0; x < block.Width; x++)
                         {
-                            var source = ((block.Y0 + y) * width) + block.X0;
-                            var target = y * block.Width;
-                            for (var x = 0; x < block.Width; x++)
-                            {
-                                var value = Jpeg2000HtIrreversibleQuantization.ToSignMagnitudeValue(coefficients[source + x], deltaInv);
-                                scaled[target + x] = value;
-                                if ((unchecked((uint)value) & 0x7FFFFFFFu) >= threshold)
-                                {
-                                    anySignificant = true;
-                                }
-                            }
+                            var value = Jpeg2000HtIrreversibleQuantization.ToSignMagnitudeValue(coefficients[source + x], deltaInv);
+                            scaled[target + x] = value;
+                            combined |= value;
                         }
-
-                        var data = anySignificant
-                            ? Jpeg2000HtStandardCleanupPassEncoder.Encode(scaled, block.Width, block.Height, missingMostSignificantBits)
-                            : Array.Empty<byte>();
-                        blocks.Add(new Jpeg2000EncodedBlock(
-                            block.LocalX,
-                            block.LocalY,
-                            band.CodeBlockCountX,
-                            band.CodeBlockCountY,
-                            data.Length == 0 ? 0 : missingMostSignificantBits,
-                            data.Length == 0 ? 0 : 1,
-                            data,
-                            data.Length == 0 ? Array.Empty<int>() : new[] { data.Length },
-                            data.Length == 0 ? Array.Empty<byte[]>() : new[] { data },
-                            resolution,
-                            block.Orientation,
-                            precinct));
                     }
-                }
-            }
 
-            return blocks;
+                    // The threshold is a single bit, so smaller magnitudes cannot combine past it.
+                    data = ((uint)combined & 0x7FFFFFFFu) >= threshold
+                        ? Jpeg2000HtStandardCleanupPassEncoder.Encode(scaled, block.Width, block.Height, missingMostSignificantBits)
+                        : Array.Empty<byte>();
+                }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(scaled);
+                }
+
+                return new Jpeg2000EncodedBlock(
+                    block.LocalX,
+                    block.LocalY,
+                    band.CodeBlockCountX,
+                    band.CodeBlockCountY,
+                    data.Length == 0 ? 0 : missingMostSignificantBits,
+                    data.Length == 0 ? 0 : 1,
+                    data,
+                    data.Length == 0 ? Array.Empty<int>() : new[] { data.Length },
+                    data.Length == 0 ? Array.Empty<byte[]>() : new[] { data },
+                    resolution,
+                    block.Orientation,
+                    precinct);
+            });
         }
 
         private static int GainBits(int orientation)
@@ -539,70 +487,76 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return orientation == 3 ? 2 : orientation == 0 ? 0 : 1;
         }
 
-        private static int[][] ReadComponentSamples(byte[] frame, int samplesPerPixel, int bitsAllocated, int bitsStored, bool isSigned)
+        private static int[][] ReadReversibleComponents(byte[] frame, int samplesPerPixel, int bitsAllocated, int bitsStored, bool isSigned)
         {
             var bytesPerSample = bitsAllocated / 8;
-            var sampleCount = frame.Length / bytesPerSample;
-            var pixelCount = sampleCount / samplesPerPixel;
-            var components = new int[samplesPerPixel][];
-            for (var component = 0; component < components.Length; component++)
-            {
-                components[component] = new int[pixelCount];
-            }
-
-            var signBit = 1 << (bitsStored - 1);
+            var count = frame.Length / bytesPerSample / samplesPerPixel;
+            var bias = 1 << (bitsStored - 1);
+            var sign = isSigned ? bias : 0;
             var mask = (1 << bitsStored) - 1;
-            for (var pixel = 0; pixel < pixelCount; pixel++)
+            var luma = new int[count];
+            if (samplesPerPixel == 1)
             {
-                for (var component = 0; component < samplesPerPixel; component++)
+                for (var i = 0; i < count; i++)
                 {
-                    var sample = (pixel * samplesPerPixel) + component;
-                    var offset = sample * bytesPerSample;
-                    var value = bytesPerSample == 1 ? frame[offset] : frame[offset] | (frame[offset + 1] << 8);
-                    value &= mask;
-                    if (isSigned && (value & signBit) != 0)
-                    {
-                        value -= 1 << bitsStored;
-                    }
-
-                    components[component][pixel] = value;
+                    luma[i] = ReadCentered(frame, i * bytesPerSample, bytesPerSample, mask, sign, bias);
                 }
+                return new[] { luma };
             }
 
-            return components;
+            var db = new int[count];
+            var dr = new int[count];
+            for (var i = 0; i < count; i++)
+            {
+                var offset = i * 3 * bytesPerSample;
+                var r = ReadCentered(frame, offset, bytesPerSample, mask, sign, bias);
+                var g = ReadCentered(frame, offset + bytesPerSample, bytesPerSample, mask, sign, bias);
+                var b = ReadCentered(frame, offset + 2 * bytesPerSample, bytesPerSample, mask, sign, bias);
+                luma[i] = (r + 2 * g + b) >> 2;
+                db[i] = b - g;
+                dr[i] = r - g;
+            }
+            return new[] { luma, db, dr };
         }
 
-        private static void ApplyForwardLevelShift(int[][] components, int precision, bool isSigned)
+        private static float[][] ReadIrreversibleComponents(byte[] frame, int samplesPerPixel, int bitsAllocated, int bitsStored, bool isSigned)
         {
-            if (isSigned)
+            var bytesPerSample = bitsAllocated / 8;
+            var count = frame.Length / bytesPerSample / samplesPerPixel;
+            var bias = 1 << (bitsStored - 1);
+            var sign = isSigned ? bias : 0;
+            var mask = (1 << bitsStored) - 1;
+            var multiplier = 1.0f / (1 << bitsStored);
+            var luma = new float[count];
+            if (samplesPerPixel == 1)
             {
-                return;
+                for (var i = 0; i < count; i++)
+                {
+                    luma[i] = ReadCentered(frame, i * bytesPerSample, bytesPerSample, mask, sign, bias) * multiplier;
+                }
+                return new[] { luma };
             }
 
-            var shift = 1 << (precision - 1);
-            foreach (var component in components)
+            var cb = new float[count];
+            var cr = new float[count];
+            for (var i = 0; i < count; i++)
             {
-                for (var i = 0; i < component.Length; i++)
-                {
-                    component[i] -= shift;
-                }
+                var offset = i * 3 * bytesPerSample;
+                var r = ReadCentered(frame, offset, bytesPerSample, mask, sign, bias) * multiplier;
+                var g = ReadCentered(frame, offset + bytesPerSample, bytesPerSample, mask, sign, bias) * multiplier;
+                var b = ReadCentered(frame, offset + 2 * bytesPerSample, bytesPerSample, mask, sign, bias) * multiplier;
+                Jpeg2000HtColorTransform.ForwardIct(r, g, b, out var y, out var u, out var v);
+                luma[i] = (float)y;
+                cb[i] = (float)u;
+                cr[i] = (float)v;
             }
+            return new[] { luma, cb, cr };
         }
 
-        private static void ApplyForwardRct(int[][] components)
+        private static int ReadCentered(byte[] frame, int offset, int bytesPerSample, int mask, int sign, int bias)
         {
-            for (var i = 0; i < components[0].Length; i++)
-            {
-                var r = components[0][i];
-                var g = components[1][i];
-                var b = components[2][i];
-                var y = (r + (g * 2) + b) >> 2;
-                var db = b - g;
-                var dr = r - g;
-                components[0][i] = y;
-                components[1][i] = db;
-                components[2][i] = dr;
-            }
+            var value = bytesPerSample == 1 ? frame[offset] : frame[offset] | (frame[offset + 1] << 8);
+            return ((value & mask) ^ sign) - bias;
         }
 
         private sealed class HtPacketBand
@@ -660,10 +614,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 {
                     _widths[level] = Math.Max(1, (width + (1 << level) - 1) >> level);
                     _heights[level] = Math.Max(1, (height + (1 << level) - 1) >> level);
-                    var capacity = level == Levels
-                        ? 1
-                        : 1 << ((Levels - level - 1) << 1);
-                    _values[level] = new int[capacity];
+                    _values[level] = new int[_widths[level] * _heights[level]];
                     for (var i = 0; i < _values[level].Length; i++)
                     {
                         _values[level][i] = initialValue;
@@ -684,7 +635,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     return 0;
                 }
 
-                return _values[level][x + (y * _widths[level])];
+                var offset = x + y * _widths[level];
+                return offset < _values[level].Length ? _values[level][offset] : byte.MaxValue;
             }
 
             public void Set(int x, int y, int level, int value)
@@ -729,10 +681,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     {
                         for (var x = 0; x < _widths[level]; x++)
                         {
-                            var a = Get(x << 1, y << 1, level - 1);
-                            var b = Get((x << 1) + 1, y << 1, level - 1);
-                            var c = Get(x << 1, (y << 1) + 1, level - 1);
-                            var d = Get((x << 1) + 1, (y << 1) + 1, level - 1);
+                            // OpenJPH addresses edge children using the same flat stride as interior children.
+                            var a = Get(2 * x, 2 * y, level - 1);
+                            var b = Get(2 * x + 1, 2 * y, level - 1);
+                            var c = Get(2 * x, 2 * y + 1, level - 1);
+                            var d = Get(2 * x + 1, 2 * y + 1, level - 1);
                             Set(x, y, level, Math.Min(Math.Min(a, b), Math.Min(c, d)));
                         }
                     }

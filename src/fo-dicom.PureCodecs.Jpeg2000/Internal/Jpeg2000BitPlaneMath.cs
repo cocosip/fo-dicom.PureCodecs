@@ -4,6 +4,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 {
     internal static class Jpeg2000BitPlaneMath
     {
+        // A double represents every uint exactly. Its exponent gives the top set bit.
+        public static int CountLeadingZeros(uint value) =>
+            value == 0 ? 32 : 1054 - (int)(System.BitConverter.DoubleToInt64Bits(value) >> 52);
+
         public static int EffectiveBitDepth(int precision, Jpeg2000SubbandKind subband, int guardBits)
         {
             if (precision < 1 || guardBits < 0)

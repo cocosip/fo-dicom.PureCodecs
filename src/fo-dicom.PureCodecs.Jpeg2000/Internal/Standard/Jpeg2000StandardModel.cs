@@ -9,6 +9,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             new Dictionary<int, Dictionary<int, List<PrecinctBand>>>();
 
         public Jpeg2000StandardComponent(int index, int x0, int y0, int width, int height, int levels, int precision, bool isSigned)
+            : this(index, x0, y0, width, height, levels, precision, isSigned, true)
+        {
+        }
+
+        public Jpeg2000StandardComponent(int index, int x0, int y0, int width, int height, int levels, int precision, bool isSigned, bool allocateCoefficients)
         {
             Index = index;
             X0 = x0;
@@ -18,7 +23,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             Levels = levels;
             Precision = precision;
             IsSigned = isSigned;
-            Coefficients = new int[Math.Max(0, width * height)];
+            Coefficients = allocateCoefficients ? new int[Math.Max(0, width * height)] : Array.Empty<int>();
             Samples = Array.Empty<int>();
         }
 
@@ -40,7 +45,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public int[] Coefficients { get; }
 
-        public double[]? IrreversibleCoefficients { get; set; }
+        public float[]? HighThroughputSamples { get; set; }
 
         public int[] Samples { get; set; }
 
@@ -385,7 +390,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
     internal sealed class Jpeg2000StandardCodeBlock
     {
-        private readonly List<byte> _data = new List<byte>();
+        private byte[] _firstData = Array.Empty<byte>();
+        private List<byte>? _combined;
         private readonly List<Jpeg2000StandardCodeBlockSegment> _segments = new List<Jpeg2000StandardCodeBlockSegment>();
 
         public Jpeg2000StandardCodeBlock(
@@ -430,11 +436,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public int TotalPasses { get; private set; }
 
+        public int DataLength => _combined?.Count ?? _firstData.Length;
+
         public int ZeroBitPlanes { get; private set; }
 
         public byte[] Data
         {
-            get { return _data.ToArray(); }
+            get { return _combined?.ToArray() ?? _firstData; }
         }
 
         public IReadOnlyList<Jpeg2000StandardCodeBlockSegment> Segments
@@ -444,7 +452,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public void AppendData(byte[] bytes, int passCount, int zeroBitPlanes)
         {
-            _data.AddRange(bytes);
+            if (_firstData.Length == 0)
+            {
+                _firstData = bytes;
+            }
+            else if (bytes.Length != 0)
+            {
+                if (_combined == null)
+                {
+                    _combined = new List<byte>(_firstData.Length + bytes.Length);
+                    _combined.AddRange(_firstData);
+                }
+                _combined.AddRange(bytes);
+            }
             TotalPasses += passCount;
             ZeroBitPlanes = zeroBitPlanes;
         }

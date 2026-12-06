@@ -29,6 +29,32 @@ sample error against the input was 0 for lossless and 3 for NEAR=3. All
 `artifacts/codec-comparison/jls-bounded-final/round-{1,2,3}/frames.jsonl`.
 The Release solution test run passed all 1,054 tests.
 
+The JPEG 2000 and HTJ2K native frame comparison covered 63 cases per round.
+Each of three rounds timed seven calls per side with OS scheduling and tiered
+compilation disabled. Round two measured C++ first. Each ratio divides the
+median C# time across rounds by the corresponding median C++ time. The table
+gives the highest ratio in each direction. All ten maxima occurred on
+`mono8-flat`. Only 15 of the 179 operations met the 1.20x performance limit.
+
+| Syntax | Encoded streams | Decoded pixels | Encode ratio | Decode ratio |
+| --- | ---: | ---: | ---: | ---: |
+| JPEG 2000 Lossless | 12/12 | 25/25 | 2.25 | 2.55 |
+| JPEG 2000 Lossy | 11/11 | 23/23 | 2.57 | 2.60 |
+| HTJ2K Lossless | 12/12 | 25/25 | 5.12 | 4.85 |
+| HTJ2K Lossless RPCL | 12/12 | 25/25 | 5.31 | 4.67 |
+| HTJ2K Lossy | 11/11 | 23/23 | 6.24 | 5.72 |
+
+All three rounds matched all 58 complete codestream pairs, including COM and
+trailing bytes. Both decoders returned identical pixel bytes on 116 generated
+streams and five precompressed fixtures. Every generated lossless stream
+reconstructed its input bytes. At the fixed JPEG 2000 lossy rate of 16, both
+implementations exceeded the source error limit of 58 on four fixtures.
+Maximum absolute sample errors were 63 on `mono12-detail`, 94 on `mono14`,
+312 on `mono16-unsigned`, and 81 on `mono8-tiny`. Checking both generated
+streams accounts for all eight failed checks per round. The Release solution
+passed 1,054 tests. Raw reports are under
+`artifacts/codec-comparison/wavelet-byte-parity/round-{1,2,3}/frames.jsonl`.
+
 On Windows x64, all 92 classic JPEG encode and decode timings on the radicom
 matrix meet 1.10x through the public codec API. The highest ratios below use
 all valid process rounds on the final decoder for each operation.

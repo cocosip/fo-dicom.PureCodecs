@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using FellowOakDicom.Imaging;
 
 namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
@@ -299,10 +300,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 }
             }
 
-            foreach (var component in components)
-            {
-                ApplyInverseLevelShift(component);
-            }
 
             return Pack(targetPixelData, components);
         }
@@ -313,31 +310,36 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             Jpeg2000ResolvedQuantization qcd,
             int regionOfInterestShift)
         {
-            foreach (var block in component.AllCodeBlocks())
+            var blocks = component.AllCodeBlocks();
+            var isHt = IsHighThroughput(cod);
+            var sampleCount = component.Width * component.Height;
+            if (isHt && cod.Transformation == 0)
             {
-                if (block.Data.Length == 0 || block.TotalPasses == 0)
+                component.HighThroughputSamples = new float[sampleCount];
+            }
+
+            Jpeg2000BlockProcessing.For(blocks.Count, sampleCount, index =>
+            {
+                var block = blocks[index];
+                if (block.DataLength == 0 || block.TotalPasses == 0)
                 {
-                    continue;
+                    return;
                 }
 
-                double[]? irreversibleCoefficients = null;
-                var coefficients = IsHighThroughput(cod)
-                    ? DecodeHighThroughputBlock(component, cod, qcd, block, out irreversibleCoefficients)
+                var coefficients = isHt
+                    ? DecodeHighThroughputBlock(component, cod, qcd, block)
                     : DecodeStandardBlock(component, cod, qcd, block, regionOfInterestShift);
+                if (coefficients == null)
+                {
+                    return;
+                }
+
                 for (var y = 0; y < block.Height; y++)
                 {
-                    for (var x = 0; x < block.Width; x++)
-                    {
-                        var destination = ((block.Y0 + y) * component.Width) + block.X0 + x;
-                        component.Coefficients[destination] = coefficients[(y * block.Width) + x];
-                        if (irreversibleCoefficients != null)
-                        {
-                            component.IrreversibleCoefficients ??= new double[component.Coefficients.Length];
-                            component.IrreversibleCoefficients[destination] = irreversibleCoefficients[(y * block.Width) + x];
-                        }
-                    }
+                    var destination = ((block.Y0 + y) * component.Width) + block.X0;
+                    Array.Copy(coefficients, y * block.Width, component.Coefficients, destination, block.Width);
                 }
-            }
+            });
 
             if (cod.Transformation == 1)
             {
@@ -356,25 +358,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             if (cod.Transformation == 0)
             {
-                var samples = component.IrreversibleCoefficients ?? DequantizeIrreversible(component, cod, qcd);
-                if (IsHighThroughput(cod))
+                if (component.HighThroughputSamples != null)
                 {
-                    Jpeg2000StandardIrreversibleWavelet.Inverse97HighThroughput(
-                        samples,
+                    Jpeg2000StandardIrreversibleWavelet.Inverse97HighThroughputInPlace(
+                        component.HighThroughputSamples,
                         component.Width,
                         component.Height,
                         component.Levels);
+                    return;
                 }
-                else
-                {
-                    Jpeg2000StandardIrreversibleWavelet.Inverse97(
-                        samples,
-                        component.Width,
-                        component.Height,
-                        component.Levels);
-                }
+
+                var samples = DequantizeIrreversible(component, cod, qcd);
+                Jpeg2000StandardIrreversibleWavelet.Inverse97(samples, component.Width, component.Height, component.Levels);
                 component.FloatSamples = samples;
-                component.Samples = Round(samples);
                 return;
             }
 
@@ -395,14 +391,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 : decoder.Decode(block.Data, block.TotalPasses, bitPlaneCount, regionOfInterestShift);
         }
 
-        private static int[] DecodeHighThroughputBlock(
+        private static int[]? DecodeHighThroughputBlock(
             Jpeg2000StandardComponent component,
             Jpeg2000ResolvedCodingStyle cod,
             Jpeg2000ResolvedQuantization qcd,
-            Jpeg2000StandardCodeBlock block,
-            out double[]? irreversibleCoefficients)
+            Jpeg2000StandardCodeBlock block)
         {
-            irreversibleCoefficients = null;
             var reversible = cod.Transformation == 1 && qcd.Style == Jpeg2000QuantizationStyle.None;
             var irreversible = cod.Transformation == 0 && qcd.Style == Jpeg2000QuantizationStyle.ScalarExpounded;
             if (!reversible && !irreversible)
@@ -431,9 +425,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 return UnscaleOpenJphReversibleCodeBlock(coefficients, kMax);
             }
 
-            irreversibleCoefficients = UnscaleOpenJphIrreversibleCodeBlock(component, cod, qcd, block, coefficients, kMax);
-
-            return new int[coefficients.Length];
+            UnscaleOpenJphIrreversibleCodeBlock(component, cod, qcd, block, coefficients, kMax);
+            return null;
         }
 
         private static int[] DecodeHighThroughputCoefficients(Jpeg2000StandardCodeBlock block)
@@ -531,20 +524,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var shift = 31 - kMax;
             for (var i = 0; i < coefficients.Length; i++)
             {
-                var value = unchecked((uint)coefficients[i]);
-                var magnitude = (int)((value & 0x7FFFFFFFu) >> shift);
-                coefficients[i] = (value & 0x80000000u) != 0 ? -magnitude : magnitude;
+                var value = coefficients[i];
+                var magnitude = (value & int.MaxValue) >> shift;
+                var sign = value >> 31;
+                coefficients[i] = (magnitude ^ sign) - sign;
             }
 
             return coefficients;
         }
 
-        private static double[] UnscaleOpenJphIrreversibleCodeBlock(
+        private static void UnscaleOpenJphIrreversibleCodeBlock(
             Jpeg2000StandardComponent component,
             Jpeg2000ResolvedCodingStyle cod,
             Jpeg2000ResolvedQuantization qcd,
             Jpeg2000StandardCodeBlock block,
-            IReadOnlyList<int> coefficients,
+            int[] coefficients,
             int kMax)
         {
             var resolution = ResolutionForBlock(cod.DecompositionLevels, block.Orientation, block.X0, block.Y0, component.Width, component.Height);
@@ -561,7 +555,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             var delta = Jpeg2000HtIrreversibleQuantization.DecodeDelta(qcd.StepSizes[index], block.Orientation, kMax)
                 * Math.Pow(2.0, component.Precision);
-            return Jpeg2000HtIrreversibleQuantization.FromSignMagnitude(coefficients, delta);
+            Jpeg2000HtIrreversibleQuantization.FromSignMagnitude(coefficients, (float)delta,
+                component.HighThroughputSamples!, block.Y0 * component.Width + block.X0,
+                component.Width, block.Width, block.Height);
         }
 
         private static bool IsHighThroughput(Jpeg2000ResolvedCodingStyle cod)
@@ -571,7 +567,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private static double[] DequantizeIrreversible(Jpeg2000StandardComponent component, Jpeg2000ResolvedCodingStyle cod, Jpeg2000ResolvedQuantization qcd)
         {
-            var samples = new double[component.Coefficients.Length];
+            var coefficients = component.Coefficients;
+            var samples = new double[coefficients.Length];
             foreach (var block in component.AllCodeBlocks())
             {
                 var resolution = ResolutionForBlock(cod.DecompositionLevels, block.Orientation, block.X0, block.Y0, component.Width, component.Height);
@@ -582,20 +579,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     step = Jpeg2000QuantizationTable.DecodeStepSize(qcd.StepSizes[index], component.Precision);
                 }
 
-                for (var y = block.Y0; y < block.Y0 + block.Height; y++)
+                if (qcd.Style != Jpeg2000QuantizationStyle.None)
                 {
-                    for (var x = block.X0; x < block.X0 + block.Width; x++)
+                    step /= 64.0;
+                }
+
+                var start = block.Y0 * component.Width + block.X0;
+                for (var row = 0; row < block.Height; row++, start += component.Width)
+                {
+                    var end = start + block.Width;
+                    for (var offset = start; offset < end; offset++)
                     {
-                        var offset = (y * component.Width) + x;
-                        var coefficient = component.Coefficients[offset];
-                        if (qcd.Style != Jpeg2000QuantizationStyle.None)
-                        {
-                            samples[offset] = coefficient * step / 64.0;
-                        }
-                        else
-                        {
-                            samples[offset] = coefficient * step;
-                        }
+                        samples[offset] = coefficients[offset] * step;
                     }
                 }
             }
@@ -603,16 +598,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return samples;
         }
 
-        private static int[] Round(double[] values)
-        {
-            var result = new int[values.Length];
-            for (var i = 0; i < values.Length; i++)
-            {
-                result[i] = values[i] >= 0 ? (int)(values[i] + 0.5) : (int)(values[i] - 0.5);
-            }
-
-            return result;
-        }
 
         private static int EstimateBitPlaneCount(Jpeg2000StandardComponent component, Jpeg2000ResolvedCodingStyle cod, Jpeg2000ResolvedQuantization qcd, Jpeg2000StandardCodeBlock block)
         {
@@ -784,23 +769,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        private static void ApplyInverseLevelShift(Jpeg2000StandardComponent component)
-        {
-            if (component.IsSigned)
-            {
-                return;
-            }
-
-            var shift = 1 << (component.Precision - 1);
-            for (var i = 0; i < component.Samples.Length; i++)
-            {
-                component.Samples[i] += shift;
-                if (component.FloatSamples != null)
-                {
-                    component.FloatSamples[i] += shift;
-                }
-            }
-        }
 
         private static void ApplyInverseRct(Jpeg2000StandardComponent[] components)
         {
@@ -819,38 +787,42 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        private static void ApplyInverseIct(Jpeg2000StandardComponent[] components)
+        private void ApplyInverseIct(Jpeg2000StandardComponent[] components)
         {
-            var count = components[0].Samples.Length;
-            var floatY = components[0].FloatSamples;
-            var floatCb = components[1].FloatSamples;
-            var floatCr = components[2].FloatSamples;
+            var red = components[0];
+            var green = components[1];
+            var blue = components[2];
+            var ht = _profile == Jpeg2000DecodeProfile.HighThroughputOpenJph;
+            var count = red.Width * red.Height;
             for (var i = 0; i < count; i++)
             {
-                var y = components[0].Samples[i];
-                var cb = components[1].Samples[i];
-                var cr = components[2].Samples[i];
-                var yf = floatY != null ? floatY[i] : y;
-                var cbf = floatCb != null ? floatCb[i] : cb;
-                var crf = floatCr != null ? floatCr[i] : cr;
-                var r = yf + (1.402 * crf);
-                var g = yf - (0.344136286201022 * cbf) - (0.714136286201022 * crf);
-                var b = yf + (1.772 * cbf);
-                components[0].Samples[i] = RoundSample(r);
-                components[1].Samples[i] = RoundSample(g);
-                components[2].Samples[i] = RoundSample(b);
-                if (floatY != null && floatCb != null && floatCr != null)
+                var y = ReadSample(red, i);
+                var cb = ReadSample(green, i);
+                var cr = ReadSample(blue, i);
+                WriteSample(red, i, y + 1.402f * cr);
+                WriteSample(green, i, ht ? (y - 0.7141363f * cr) - 0.3441363f * cb
+                    : (y - 0.34413f * cb) - 0.71414f * cr);
+                WriteSample(blue, i, y + 1.772f * cb);
+            }
+
+            static float ReadSample(Jpeg2000StandardComponent component, int index)
+            {
+                var single = component.HighThroughputSamples;
+                return single != null ? single[index] : (float)component.FloatSamples![index];
+            }
+
+            static void WriteSample(Jpeg2000StandardComponent component, int index, float value)
+            {
+                var single = component.HighThroughputSamples;
+                if (single != null)
                 {
-                    floatY[i] = r;
-                    floatCb[i] = g;
-                    floatCr[i] = b;
+                    single[index] = value;
+                }
+                else
+                {
+                    component.FloatSamples![index] = value;
                 }
             }
-        }
-
-        private static int RoundSample(double value)
-        {
-            return value >= 0 ? (int)(value + 0.5) : (int)(value - 0.5);
         }
 
         private byte[] Pack(DicomPixelData targetPixelData, Jpeg2000StandardComponent[] components)
@@ -858,46 +830,32 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var bytesPerSample = targetPixelData.BitsAllocated / 8;
             var pixelCount = components[0].Width * components[0].Height;
             var result = new byte[pixelCount * components.Length * bytesPerSample];
-            var precision = components[0].Precision;
-            var max = (1 << precision) - 1;
-
-            for (var pixel = 0; pixel < pixelCount; pixel++)
+            var max = (1 << components[0].Precision) - 1;
+            var stride = components.Length * bytesPerSample;
+            for (var channel = 0; channel < components.Length; channel++)
             {
-                for (var component = 0; component < components.Length; component++)
+                var component = components[channel];
+                var half = 1 << (component.Precision - 1);
+                var bias = component.IsSigned ? 0 : half;
+                var min = component.IsSigned ? -half : 0;
+                var upper = component.IsSigned ? half - 1 : max;
+                var integerSamples = component.Samples;
+                var floatSamples = component.FloatSamples;
+                var htSamples = component.HighThroughputSamples;
+                var pixel = 0;
+                if (components.Length == 1 && floatSamples == null && htSamples == null
+                    && Vector.IsHardwareAccelerated && BitConverter.IsLittleEndian)
                 {
-                    var floatSamples = components[component].FloatSamples;
-                    var value = floatSamples != null
-                        ? RoundSample(floatSamples[pixel])
-                        : components[component].Samples[pixel];
+                    pixel = PackIntegerVectors(integerSamples, result, bytesPerSample, bias, min, upper, max);
+                }
 
-                    if (components[component].IsSigned)
-                    {
-                        var min = -(1 << (components[component].Precision - 1));
-                        var signedMax = (1 << (components[component].Precision - 1)) - 1;
-                        if (value < min)
-                        {
-                            value = min;
-                        }
-                        else if (value > signedMax)
-                        {
-                            value = signedMax;
-                        }
-
-                        value &= max;
-                    }
-                    else
-                    {
-                        if (value < 0)
-                        {
-                            value = 0;
-                        }
-                        else if (value > max)
-                        {
-                            value = max;
-                        }
-                    }
-
-                    var offset = ((pixel * components.Length) + component) * bytesPerSample;
+                var offset = pixel * stride + channel * bytesPerSample;
+                for (; pixel < pixelCount; pixel++, offset += stride)
+                {
+                    var value = htSamples != null ? (int)Math.Round(htSamples[pixel])
+                        : floatSamples != null ? (int)Math.Round(floatSamples[pixel]) : integerSamples[pixel];
+                    value += bias;
+                    value = Math.Min(Math.Max(min, value), upper) & max;
                     result[offset] = (byte)value;
                     if (bytesPerSample == 2)
                     {
@@ -907,6 +865,40 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
 
             return result;
+        }
+
+        private static int PackIntegerVectors(int[] samples, byte[] result, int bytesPerSample, int bias, int min, int max, int mask)
+        {
+            var biasVector = new Vector<int>(bias);
+            var minVector = new Vector<int>(min);
+            var maxVector = new Vector<int>(max);
+            var maskVector = new Vector<int>(mask);
+            var pixel = 0;
+            if (bytesPerSample == 2)
+            {
+                for (; pixel <= samples.Length - Vector<ushort>.Count; pixel += Vector<ushort>.Count)
+                {
+                    Vector.AsVectorByte(PackWords(pixel)).CopyTo(result, pixel * 2);
+                }
+            }
+            else if (bytesPerSample == 1)
+            {
+                for (; pixel <= samples.Length - Vector<byte>.Count; pixel += Vector<byte>.Count)
+                {
+                    Vector.Narrow(PackWords(pixel), PackWords(pixel + Vector<ushort>.Count)).CopyTo(result, pixel);
+                }
+            }
+
+            return pixel;
+
+            Vector<ushort> PackWords(int index)
+            {
+                var low = new Vector<int>(samples, index) + biasVector;
+                var high = new Vector<int>(samples, index + Vector<int>.Count) + biasVector;
+                low = Vector.Min(Vector.Max(minVector, low), maxVector) & maskVector;
+                high = Vector.Min(Vector.Max(minVector, high), maxVector) & maskVector;
+                return Vector.Narrow(Vector.AsVectorUInt32(low), Vector.AsVectorUInt32(high));
+            }
         }
 
         private void Validate(DicomPixelData targetPixelData, Jpeg2000SizeSegment siz, Jpeg2000CodingStyleDefault cod)

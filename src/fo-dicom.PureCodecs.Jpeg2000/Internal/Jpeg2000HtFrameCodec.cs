@@ -8,6 +8,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
     internal sealed class Jpeg2000HtFrameCodec
     {
         private const int OpenJphDecompositionLevels = 5;
+        private static readonly byte[] CommentPayload = CreateOpenJphCommentPayload();
 
         public byte[] EncodeFrame(
             DicomPixelData pixelData,
@@ -64,28 +65,34 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             writer.WriteSegment(Jpeg2000Marker.CAP, Jpeg2000MarkerPayloadBuilder.CreateHighThroughputCapabilities(reversible: !lossy, magnitudeBound));
             writer.WriteSegment(Jpeg2000Marker.COD, CreateCodingStylePayload(progressionOrder, samplesPerPixel == 3, decompositionLevels, lossy));
             writer.WriteSegment(Jpeg2000Marker.QCD, qcdPayload);
-            writer.WriteSegment(Jpeg2000Marker.COM, CreateOpenJphCommentPayload());
-            var writtenTileParts = ApplyOpenJphTilePartDivision(tileParts, progressionOrder);
-            writer.WriteSegment(Jpeg2000Marker.TLM, Jpeg2000MarkerPayloadBuilder.CreateTilePartLengths(TilePartLengths(writtenTileParts)));
-            for (var i = 0; i < writtenTileParts.Length; i++)
+            writer.WriteSegment(Jpeg2000Marker.COM, CommentPayload);
+            var singlePart = progressionOrder == Jpeg2000ProgressionOrder.PCRL || progressionOrder == Jpeg2000ProgressionOrder.CPRL;
+            var lengths = new int[singlePart ? 1 : tileParts.Length];
+            for (var i = 0; i < tileParts.Length; i++)
             {
-                writer.WriteSegment(Jpeg2000Marker.SOT, Jpeg2000MarkerPayloadBuilder.CreateStartOfTile(writtenTileParts[i].Length, i, writtenTileParts.Length));
+                lengths[singlePart ? 0 : i] += tileParts[i].Length;
+            }
+
+            writer.WriteSegment(Jpeg2000Marker.TLM, Jpeg2000MarkerPayloadBuilder.CreateTilePartLengths(lengths));
+            for (var i = 0; i < lengths.Length; i++)
+            {
+                writer.WriteSegment(Jpeg2000Marker.SOT, Jpeg2000MarkerPayloadBuilder.CreateStartOfTile(lengths[i], i, lengths.Length));
                 writer.WriteStandalone(Jpeg2000Marker.SOD);
-                writer.WriteRaw(writtenTileParts[i]);
+                if (singlePart)
+                {
+                    foreach (var part in tileParts)
+                    {
+                        writer.WriteRaw(part);
+                    }
+                }
+                else
+                {
+                    writer.WriteRaw(tileParts[i]);
+                }
             }
 
             writer.WriteStandalone(Jpeg2000Marker.EOC);
             return writer.ToArray();
-        }
-
-        private static byte[][] ApplyOpenJphTilePartDivision(byte[][] tileParts, Jpeg2000ProgressionOrder progressionOrder)
-        {
-            if (progressionOrder == Jpeg2000ProgressionOrder.PCRL || progressionOrder == Jpeg2000ProgressionOrder.CPRL)
-            {
-                return new[] { Concat(tileParts) };
-            }
-
-            return tileParts;
         }
 
         public byte[] DecodeFrame(DicomPixelData targetPixelData, byte[] codestream)
@@ -138,36 +145,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 transformation: (byte)(irreversible ? 0 : 1));
         }
 
-        private static int[] TilePartLengths(byte[][] tileParts)
-        {
-            var lengths = new int[tileParts.Length];
-            for (var i = 0; i < tileParts.Length; i++)
-            {
-                lengths[i] = tileParts[i].Length;
-            }
-
-            return lengths;
-        }
-
-        private static byte[] Concat(byte[][] parts)
-        {
-            var length = 0;
-            foreach (var part in parts)
-            {
-                length += part.Length;
-            }
-
-            var result = new byte[length];
-            var offset = 0;
-            foreach (var part in parts)
-            {
-                Buffer.BlockCopy(part, 0, result, offset, part.Length);
-                offset += part.Length;
-            }
-
-            return result;
-        }
-
         private static int CreateLossyQuality(int tolerance)
         {
             return Math.Max(30, Math.Min(95, 96 - (Math.Max(1, tolerance) * 4)));
@@ -175,7 +152,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
         private static byte[] CreateOpenJphCommentPayload()
         {
-            var text = Encoding.ASCII.GetBytes("OpenJPH Ver 0.30.1.");
+            var text = Encoding.ASCII.GetBytes("OpenJPH Ver 0.32.0.");
             var payload = new byte[text.Length + 2];
             payload[1] = 1;
             Buffer.BlockCopy(text, 0, payload, 2, text.Length);

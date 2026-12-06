@@ -689,7 +689,7 @@ public sealed class ToolsCompressionPlanTests
             var comment = ReadJpeg2000CommentPayload(pureFrame);
             Assert.Equal(new byte[] { 0x00, 0x01 }, comment[..2]);
             Assert.Equal(
-                "OpenJPH Ver 0.30.1.",
+                "OpenJPH Ver 0.32.0.",
                 System.Text.Encoding.ASCII.GetString(comment, 2, comment.Length - 2));
             Assert.Equal((ushort)16, outputPixelData.BitsAllocated);
             Assert.Equal((ushort)12, outputPixelData.BitsStored);

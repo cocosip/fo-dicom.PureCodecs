@@ -6,9 +6,9 @@ These 24 de-identified DICOM fixtures were copied byte for byte from
 and crops. The upstream [license](LICENSE) accompanies this snapshot.
 
 Files beginning with `ref-` are existing compressed decode inputs. Use these
-files as supplied for interoperability and decoder comparison. The C# runner
-creates new reference encodings through the public APIs of the normally
-restored `fo-dicom` and `fo-dicom.Codecs` packages.
+files as supplied for interoperability and decoder comparison. New encodings
+are produced by the PureCodecs C# frame API and the C++ driver in
+`benchmarks/reference/native.cpp`.
 
 The comparison reads all 25 frames directly from these 24 DICOM files.
 An uncompressed file supplies native sample bytes, and an encapsulated file
@@ -61,7 +61,7 @@ checks that negative contract. All other original profiles remain in the
 matrix, including failed reference calls. Each API call processes one frame.
 
 The [maintained verification baseline](../../../docs/development/verification-baseline.md)
-records current exact encoded-byte and same-stream decoder comparisons,
-including unresolved public reference failures. Follow the
-[comparison procedure](../../../docs/development/codec-performance-validation.md)
-for complete-matrix qualification and paired timings.
+records current exact encoded-byte and same-stream decoder comparisons. Follow
+the [comparison procedure](../../../docs/development/codec-performance-validation.md)
+for complete-matrix qualification and paired timings. RLE has no C++ reference
+implementation and is validated separately as a PureCodecs round trip.

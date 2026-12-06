@@ -1,4 +1,6 @@
 using System;
+using System.Buffers;
+using System.Threading.Tasks;
 
 namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 {
@@ -33,6 +35,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             var data = new int[samples.Length];
             Buffer.BlockCopy(samples, 0, data, 0, samples.Length * sizeof(int));
+            Forward53InPlace(data, width, height, levels, x0, y0);
+            return data;
+        }
+
+        internal static void Forward53InPlace(int[] data, int width, int height, int levels, int x0, int y0)
+        {
+            if (data == null || data.Length != width * height)
+            {
+                throw Jpeg2000Binary.CreateException("JPEG 2000 reversible wavelet transform dimensions are invalid.");
+            }
+
             var currentWidth = width;
             var currentHeight = height;
             var currentX0 = x0;
@@ -61,7 +74,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 currentY0 = (currentY0 + 1) >> 1;
             }
 
-            return data;
         }
 
         private static void Inverse53Core(int[] data, int width, int height, int levels, int x0, int y0)
@@ -101,9 +113,57 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private static void Forward53_2D(int[] data, int width, int height, int stride, bool evenRow, bool evenColumn)
         {
+            if (evenColumn && height > 1 && width >= 32)
+            {
+                var work = ArrayPool<int>.Shared.Rent(width * height);
+                try
+                {
+                    var lowRows = (height + 1) >> 1;
+                    var highRows = height >> 1;
+                    ForRowRanges(highRows, width * height, (start, end) =>
+                    {
+                        for (var y = start; y < end; y++)
+                        {
+                            var even = 2 * y * stride;
+                            var high = (lowRows + y) * width;
+                            if (2 * y + 2 == height)
+                            {
+                                for (var x = 0; x < width; x++)
+                                    work[high + x] = data[even + stride + x] - data[even + x];
+                            }
+                            else
+                            {
+                                var next = even + 2 * stride;
+                                for (var x = 0; x < width; x++)
+                                    work[high + x] = data[even + stride + x] - ((data[even + x] + data[next + x]) >> 1);
+                            }
+                        }
+                    });
+                    ForRowRanges(lowRows, width * height, (start, end) =>
+                    {
+                        for (var y = start; y < end; y++)
+                        {
+                            var even = 2 * y * stride;
+                            var low = y * width;
+                            var prior = (lowRows + Math.Max(0, y - 1)) * width;
+                            var next = (lowRows + Math.Min(y, highRows - 1)) * width;
+                            for (var x = 0; x < width; x++)
+                                work[low + x] = data[even + x] + ((work[prior + x] + work[next + x] + 2) >> 2);
+                        }
+                    });
+                    ForRowRanges(height, width * height, (start, end) =>
+                    {
+                        for (var y = start; y < end; y++)
+                            Forward53_1D(work.AsSpan(y * width, width), data.AsSpan(y * stride, width), evenRow);
+                    });
+                }
+                finally { ArrayPool<int>.Shared.Return(work); }
+                return;
+            }
             if (height > 1)
             {
                 var column = new int[height];
+                var result = new int[height];
                 for (var x = 0; x < width; x++)
                 {
                     for (var y = 0; y < height; y++)
@@ -111,42 +171,98 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         column[y] = data[(y * stride) + x];
                     }
 
-                    Forward53_1D(column, evenColumn);
+                    Forward53_1D(column, result, evenColumn);
                     for (var y = 0; y < height; y++)
                     {
-                        data[(y * stride) + x] = column[y];
+                        data[(y * stride) + x] = result[y];
                     }
                 }
             }
 
             if (width > 1)
             {
-                var row = new int[width];
+                var result = new int[width];
                 for (var y = 0; y < height; y++)
                 {
-                    Array.Copy(data, y * stride, row, 0, width);
-                    Forward53_1D(row, evenRow);
-                    Array.Copy(row, 0, data, y * stride, width);
+                    var row = data.AsSpan(y * stride, width);
+                    Forward53_1D(row, result, evenRow);
+                    result.AsSpan().CopyTo(row);
                 }
             }
         }
 
         private static void Inverse53_2D(int[] data, int width, int height, int stride, bool evenRow, bool evenColumn)
         {
+            if (evenColumn && height > 1 && width >= 32)
+            {
+                var work = ArrayPool<int>.Shared.Rent(width * height);
+                try
+                {
+                    ForRowRanges(height, width * height, (start, end) =>
+                    {
+                        for (var y = start; y < end; y++)
+                            Inverse53_1D(data.AsSpan(y * stride, width), work.AsSpan(y * width, width), evenRow);
+                    });
+                    var lowRows = (height + 1) >> 1;
+                    var highRows = height >> 1;
+                    ForRowRanges(lowRows, width * height, (start, end) =>
+                    {
+                        for (var y = start; y < end; y++)
+                        {
+                            var even = 2 * y * stride;
+                            var low = y * width;
+                            var prior = (lowRows + Math.Max(0, y - 1)) * width;
+                            var next = (lowRows + Math.Min(y, highRows - 1)) * width;
+                            if (prior == next)
+                            {
+                                for (var x = 0; x < width; x++)
+                                    data[even + x] = work[low + x] - ((work[next + x] + 1) >> 1);
+                            }
+                            else
+                            {
+                                for (var x = 0; x < width; x++)
+                                    data[even + x] = work[low + x] - ((work[prior + x] + work[next + x] + 2) >> 2);
+                            }
+                        }
+                    });
+                    ForRowRanges(highRows, width * height, (start, end) =>
+                    {
+                        for (var y = start; y < end; y++)
+                        {
+                            var even = 2 * y * stride;
+                            var high = (lowRows + y) * width;
+                            if (2 * y + 2 == height)
+                            {
+                                for (var x = 0; x < width; x++)
+                                    data[even + stride + x] = work[high + x] + data[even + x];
+                            }
+                            else
+                            {
+                                var next = even + 2 * stride;
+                                for (var x = 0; x < width; x++)
+                                    data[even + stride + x] = work[high + x] + ((data[even + x] + data[next + x]) >> 1);
+                            }
+                        }
+                    });
+                }
+                finally { ArrayPool<int>.Shared.Return(work); }
+                return;
+            }
             if (width > 1)
             {
-                var row = new int[width];
+                var result = new int[width];
                 for (var y = 0; y < height; y++)
                 {
-                    Array.Copy(data, y * stride, row, 0, width);
-                    Inverse53_1D(row, evenRow);
-                    Array.Copy(row, 0, data, y * stride, width);
+                    var row = data.AsSpan(y * stride, width);
+                    Inverse53_1D(row, result, evenRow);
+                    result.AsSpan().CopyTo(row);
                 }
             }
 
             if (height > 1)
             {
                 var column = new int[height];
+                var result = new int[height];
                 for (var x = 0; x < width; x++)
                 {
                     for (var y = 0; y < height; y++)
@@ -154,27 +270,39 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         column[y] = data[(y * stride) + x];
                     }
 
-                    Inverse53_1D(column, evenColumn);
+                    Inverse53_1D(column, result, evenColumn);
                     for (var y = 0; y < height; y++)
                     {
-                        data[(y * stride) + x] = column[y];
+                        data[(y * stride) + x] = result[y];
                     }
                 }
             }
         }
 
-        private static void Inverse53_1D(int[] data, bool even)
+        private static void ForRowRanges(int rows, int samples, Action<int, int> process)
+        {
+            var workers = Math.Min(Math.Min(rows, Environment.ProcessorCount), Math.Min(8, samples / 16384));
+            if (workers < 2)
+            {
+                process(0, rows);
+                return;
+            }
+
+            Parallel.For(0, workers, worker => process(rows * worker / workers, rows * (worker + 1) / workers));
+        }
+
+        private static void Inverse53_1D(ReadOnlySpan<int> data, Span<int> output, bool even)
         {
             var length = data.Length;
             if (even)
             {
                 if (length <= 1)
                 {
+                    if (length == 1) { output[0] = data[0]; }
                     return;
                 }
 
                 var sn = (length + 1) >> 1;
-                var output = new int[length];
                 var s1n = data[0];
                 var d1n = data[sn];
                 var s0n = s1n - ((d1n + 1) >> 1);
@@ -202,13 +330,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     output[length - 1] = d1n + s0n;
                 }
 
-                Array.Copy(output, data, length);
                 return;
             }
 
             if (length == 1)
             {
-                data[0] /= 2;
+                output[0] = data[0] / 2;
                 return;
             }
 
@@ -216,16 +343,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             {
                 var out1 = data[0] - ((data[1] + 1) >> 1);
                 var out0 = data[1] + out1;
-                data[0] = out0;
-                data[1] = out1;
+                output[0] = out0;
+                output[1] = out1;
                 return;
             }
 
             var lowCount = length >> 1;
-            var result = new int[length];
             var s1 = data[lowCount + 1];
             var dc = data[0] - ((data[lowCount] + s1 + 2) >> 2);
-            result[0] = data[lowCount] + dc;
+            output[0] = data[lowCount] + dc;
             var limit = length - 2 - ((length & 1) == 0 ? 1 : 0);
             var outputIndex = 1;
             var lowIndex = 1;
@@ -233,98 +359,98 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             {
                 var s2 = data[lowCount + lowIndex + 1];
                 var dn = data[lowIndex] - ((s1 + s2 + 2) >> 2);
-                result[outputIndex] = dc;
-                result[outputIndex + 1] = s1 + ((dn + dc) >> 1);
+                output[outputIndex] = dc;
+                output[outputIndex + 1] = s1 + ((dn + dc) >> 1);
                 dc = dn;
                 s1 = s2;
             }
 
-            result[outputIndex] = dc;
+            output[outputIndex] = dc;
             if ((length & 1) == 0)
             {
                 var dn = data[(length >> 1) - 1] - ((s1 + 1) >> 1);
-                result[length - 2] = s1 + ((dn + dc) >> 1);
-                result[length - 1] = dn;
+                output[length - 2] = s1 + ((dn + dc) >> 1);
+                output[length - 1] = dn;
             }
             else
             {
-                result[length - 1] = s1 + dc;
+                output[length - 1] = s1 + dc;
             }
 
-            Array.Copy(result, data, length);
         }
 
-        private static void Forward53_1D(int[] data, bool even)
+        private static void Forward53_1D(ReadOnlySpan<int> data, Span<int> output, bool even)
         {
             var length = data.Length;
             if (even)
             {
                 if (length <= 1)
                 {
+                    if (length == 1) { output[0] = data[0]; }
                     return;
                 }
 
                 var sn = (length + 1) >> 1;
-                var dn = length - sn;
-                var output = new int[length];
-                var i = 0;
-                for (; i < sn - 1; i++)
+                var evenSample = data[0];
+                var previousHigh = length == 2
+                    ? data[1] - evenSample
+                    : data[1] - ((evenSample + data[2]) >> 1);
+                output[sn] = previousHigh;
+                output[0] = evenSample + ((previousHigh + previousHigh + 2) >> 2);
+                for (var i = 1; i < sn - 1; i++)
                 {
-                    output[sn + i] = data[(2 * i) + 1] - ((data[2 * i] + data[2 * (i + 1)]) >> 1);
-                }
-
-                if ((length & 1) == 0)
-                {
-                    output[sn + i] = data[(2 * i) + 1] - data[2 * i];
-                }
-
-                output[0] = data[0] + ((output[sn] + output[sn] + 2) >> 2);
-                for (i = 1; i < dn; i++)
-                {
-                    output[i] = data[2 * i] + ((output[sn + i - 1] + output[sn + i] + 2) >> 2);
+                    evenSample = data[2 * i];
+                    var high = data[2 * i + 1] - ((evenSample + data[2 * i + 2]) >> 1);
+                    output[sn + i] = high;
+                    output[i] = evenSample + ((previousHigh + high + 2) >> 2);
+                    previousHigh = high;
                 }
 
                 if ((length & 1) != 0)
                 {
-                    output[i] = data[2 * i] + ((output[sn + i - 1] + output[sn + i - 1] + 2) >> 2);
+                    output[sn - 1] = data[length - 1] + ((previousHigh + previousHigh + 2) >> 2);
+                }
+                else if (length > 2)
+                {
+                    evenSample = data[length - 2];
+                    var high = data[length - 1] - evenSample;
+                    output[length - 1] = high;
+                    output[sn - 1] = evenSample + ((previousHigh + high + 2) >> 2);
                 }
 
-                Array.Copy(output, data, length);
                 return;
             }
 
             if (length == 1)
             {
-                data[0] *= 2;
+                output[0] = data[0] * 2;
                 return;
             }
 
             var lowCount = length >> 1;
             var highCount = length - lowCount;
-            var result = new int[length];
-            result[lowCount] = data[0] - data[1];
+            output[lowCount] = data[0] - data[1];
             var index = 1;
             for (; index < lowCount; index++)
             {
-                result[lowCount + index] = data[2 * index] - ((data[(2 * index) + 1] + data[(2 * (index - 1)) + 1]) >> 1);
+                output[lowCount + index] = data[2 * index] - ((data[(2 * index) + 1] + data[(2 * (index - 1)) + 1]) >> 1);
             }
 
             if ((length & 1) != 0)
             {
-                result[lowCount + index] = data[2 * index] - data[(2 * (index - 1)) + 1];
+                output[lowCount + index] = data[2 * index] - data[(2 * (index - 1)) + 1];
             }
 
             for (index = 0; index < highCount - 1; index++)
             {
-                result[index] = data[(2 * index) + 1] + ((result[lowCount + index] + result[lowCount + index + 1] + 2) >> 2);
+                output[index] = data[(2 * index) + 1] + ((output[lowCount + index] + output[lowCount + index + 1] + 2) >> 2);
             }
 
             if ((length & 1) == 0)
             {
-                result[index] = data[(2 * index) + 1] + ((result[lowCount + index] + result[lowCount + index] + 2) >> 2);
+                output[index] = data[(2 * index) + 1] + ((output[lowCount + index] + output[lowCount + index] + 2) >> 2);
             }
 
-            Array.Copy(result, data, length);
         }
     }
 }

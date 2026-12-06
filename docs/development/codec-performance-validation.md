@@ -33,22 +33,40 @@ the second round. For each fixture, syntax and operation divide the median
 C# time across rounds by the median C++ time across rounds. Each of the 71
 ratios must be at most 1.20. Use `--verify-only` for a byte check.
 
-## Quick DICOM package comparison
+## JPEG 2000 and HTJ2K Pixel Data comparison
+
+The same native driver supports OpenJPEG and OpenJPH. Run all five syntaxes
+with the Release build and tiered compilation setting above.
+
+```powershell
+dotnet benchmarks/fo-dicom.PureCodecs.Benchmarks/bin/Release/net10.0/fo-dicom.PureCodecs.Benchmarks.dll --compare-jpeg2000-native artifacts/benchmarks-native/native-bench.exe --runs 7 --reference-first --output artifacts/codec-comparison/wavelet-new
+```
+
+Classic lossy uses one irreversible layer at rate 16. HTJ2K uses the native
+driver's default quantization. The encoded-byte comparison includes COM and
+all bytes following EOC. Each decode row compares the pixels from the two
+decoders on the same input bytes. A nonzero exit status indicates failed
+checks. Timing ratios are evaluated separately from the process exit status.
+
+## C++ frame comparison
 
 Run the standalone benchmark project manually when investigating throughput
 or codec behavior. CI/CD builds the main solution and runs the regular tests
 and interoperability checks in the [verification baseline](verification-baseline.md).
 
-The quick comparison adapts the `radicom-codecs` benchmark workflow and its
+The comparison adapts the `radicom-codecs` benchmark workflow and its
 [24-fixture corpus](../../benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/README.md).
-It uses two persistent isolated workers. Both sides
-use the public `DicomTranscoder` API for qualification. The reference worker uses the normally
-restored `fo-dicom.Codecs` package and includes its C# wrapper and the native
-work behind it for JPEG, JPEG-LS, JPEG 2000 and HTJ2K. The official RLE
-implementation is managed C#. One invocation validates the selected corpus with both
-workers, then reuses those workers and their cached inputs for qualified
-timings. It warms up each batch and alternates starting sides. File I/O,
-process startup, IPC, and comparisons are outside the timed interval.
+It compares only two frame APIs. PureCodecs supplies the C# implementation
+and `benchmarks/reference/native.cpp` supplies the C++ implementation. The
+reference executable uses the C libraries selected by that source. No
+`fo-dicom.Codecs` C# codec wrapper participates in this benchmark.
+
+For every native input, the runner compares the two encoded frame payloads. It
+then decodes the PureCodecs stream with both implementations and decodes the
+C++ stream with both implementations. Each pair must produce identical pixel
+bytes. Existing compressed fixtures are decoded by both implementations from
+the same original frame. Process startup, file I/O and byte comparison are
+outside the timed interval.
 
 The standalone project also provides `--extract` to rebuild the manifest's
 selected fixtures and `--frame` to export one frame and its pixel layout.
@@ -60,10 +78,9 @@ to formal acceptance. Quick triage may target any syntax.
 
 ```powershell
 dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
-dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --frame-timing --format jpeg_process2_4 --case mono12-smooth
-dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --transcoder-timing --format jpeg_process2_4 --case mono12-smooth
-dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --format jpeg_process2_4 --case mono12-smooth --runs 15 --reference-first
-dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --verify-only
+dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare-native artifacts/benchmarks-native/native-bench.exe --frame-timing --format jpeg_process2_4 --case mono12-smooth
+dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare-native artifacts/benchmarks-native/native-bench.exe --format jpeg_process2_4 --case mono12-smooth --runs 15
+dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare-native artifacts/benchmarks-native/native-bench.exe --format jpeg_process2_4 --case mono12-smooth --verify-only
 ```
 
 Omit `--format` to cover all twelve syntaxes in the same process run.
@@ -89,17 +106,10 @@ default is a unique directory under `artifacts/codec-comparison/`.
 
 Original native fixtures exercise both encoders and both decoders on each
 encoder's output. Compressed fixtures exercise both decoders on the same
-original frame. Reports retain generated DICOM, pixel layouts, per-frame
-lengths and SHA-256, the first differing byte, and ordered timing batches.
-Each worker reads the same input file for a pair. The report records its SHA-256.
-The runner also compares the basic offset tables and fragment lengths of
-encapsulated outputs and the complete native Pixel Data element value,
-including padding, for each decode pair. JPEG 2000
-and HTJ2K also report structural EOC, trailing bytes, and hashes with and
-without main-header COM markers. All families measure decoding each encoder's
-output separately. The workers read native pixels and encapsulated frames
-from the supplied DICOM fixtures and each generated DICOM. The report records
-the frame length and SHA-256 alongside the input DICOM hash.
+original frame. Reports retain input and output frame lengths and SHA-256, the
+first differing byte, and ordered timing batches. The report records the frame
+layout and input DICOM hash. JPEG 2000 and HTJ2K also report structural EOC and
+trailing bytes when the frame parser is applicable.
 Byte equality is required between encoders on matched inputs/settings and
 between decoders on the identical original stream. Any difference fails
 qualification under the [encoded output rules](#encoded-output-checks).
@@ -197,25 +207,13 @@ layouts, parameters, and transfer syntaxes.
 
 ## Reference and Public API Boundary
 
-- Compare `PureTranscoderManager` and `NativeTranscoderManager` on the same
-  fo-dicom core. Use both public `IDicomCodec` encode/decode and public
-  `DicomTranscoder` dataset transcode. Use each manager in its own worker
-  process so fo-dicom service registration and native process aborts stay
-  isolated.
-- Both RLE implementations are managed C#. Other reference families execute
-  the native implementation internally through the restored package's public
-  C# API. Direct C/C++ timings from external repositories describe a different
-  boundary and cannot replace this repository's public-API qualification.
-- Restore `fo-dicom` and `fo-dicom.Codecs` through ordinary NuGet
-  `PackageReference`. Use the official package for the primary matrix. Its
-  native assets are accessible only through the package's public C# API. The
-  same boundary applies to fixture generation and failure investigation.
-- A follow-up reference with an upstream fix may be evaluated as a separate
-  run after it is available as a complete NuGet package from a package source.
-  Preserve the official run and rerun the affected rows under the same rules.
-  Compatibility tooling and reference artifacts use public API behavior only.
-  Package and runtime identity never enter reference output, row selection, or
-  classification. See [repository instructions](../../AGENTS.md).
+- Compare the PureCodecs C# frame API against the C++ frame API implemented by
+  `benchmarks/reference/native.cpp`. The C++ driver runs in its own process,
+  while the PureCodecs frame codec runs in the benchmark process.
+- The benchmark does not reference or call `fo-dicom.Codecs`. Its DICOM APIs
+  are used only to read committed fixtures and obtain the native frame layout.
+  RLE has no C++ implementation in this driver and is tested as a separate
+  managed round trip.
 - The [existing BenchmarkDotNet project](../../benchmarks/fo-dicom.PureCodecs.Benchmarks/CodecBenchmarks.cs)
   measures the managed implementation. The validation defined here requires
   paired measurements and covers all twelve syntaxes, including HTJ2K.
@@ -251,17 +249,17 @@ layouts, parameters, and transfer syntaxes.
 
 ## Correctness and Interoperability
 
-For each original dataset, run all four encoder-to-decoder combinations.
+For each native dataset, run all four encoder-to-decoder combinations between
+PureCodecs and the C++ driver.
 
-| Encoded by | Decode with `fo-dicom.PureCodecs` | Decode with `fo-dicom.Codecs` |
+| Encoded by | Decode with `fo-dicom.PureCodecs` | Decode with C++ driver |
 | --- | --- | --- |
-| `fo-dicom.PureCodecs` | Managed round-trip | Managed-to-reference interoperability |
-| `fo-dicom.Codecs` | Reference-to-managed interoperability | Reference round-trip |
+| `fo-dicom.PureCodecs` | PureCodecs round-trip | C++ decode of PureCodecs stream |
+| C++ driver | PureCodecs decode of C++ stream | C++ round-trip |
 
-1. Encode both sides from the same native Pixel Data. Save and reopen each
-   original DICOM output for the public dataset checks. Decode each output
-   with both managers and also decode existing external streams. Preserve
-   the original multiframe layout and fragment items in both directions.
+1. Encode both sides from the same native Pixel Data. Decode each output with
+   both implementations and also decode existing external streams. Preserve
+   the original frame layout in both directions.
 2. Verify the file and dataset transfer syntax, frame count and order, frame
    boundaries, geometry, Samples per Pixel, Bits Allocated, Bits Stored,
    High Bit, Pixel Representation, Photometric Interpretation, Planar
@@ -349,23 +347,13 @@ encoded or same-stream decoded byte equality.
   aligns redundant default preset signaling. A mismatch fails the row before
   timing; no stream is edited to make the comparison pass.
 
-### Official HTJ2K Failures
+### C++ Reference Driver Failures
 
-Successful current reference outputs must have valid tails. Legacy excess
+Successful C++ reference frames must have valid codestream tails. Legacy excess
 bytes are handled by structural EOC parsing in the Pure decoder, as specified
 in the [JPEG 2000 design](../design/jpeg2000-codec-design.md#output-buffers-and-legacy-padding).
-Current public-API failures and their evidence belong in the maintained
-baseline. Padding, output capacity, color metadata and lossy rounding are
-separate checks; fixing one does not establish that the others pass.
-
-A repair to an upstream native bridge must be packaged with its matching
-managed wrapper and complete native assets outside this repository, then
-consumed through ordinary NuGet restore in a separate comparison. Keep the
-same corpus, settings and public API calls. Do not compile or call upstream
-native source from this repository. Qualify each of `.201`, `.202` and `.203`
-with all four paths, original and structural frame comparisons, tags, source
-error and same-stream decoder checks. Retain the published-package results
-separately.
+Keep C++ driver failures and their evidence in the maintained baseline.
+Padding, output capacity, color metadata and lossy rounding are separate checks.
 
 Include 8- and 12-bit stored samples in 16-bit containers, signed sample
 extremes, planar color and MCT, and images with odd dimensions, small frames,
@@ -378,16 +366,13 @@ observable behavior on each original case.
   fragment alignment. Record managed exceptions, crashes, timeouts, tag or
   sample mismatches, missing output, and every retry in isolated workers.
 - For a suspected reference defect, retain the original output or failing
-  input, exact frame and operation, and public API error. Check the
+  input, exact frame and operation, and C++ driver error. Check the
   generated raw truth or an existing conforming fixture and run the viable
   paths in the four-way matrix. Attribute failure to the reference only when
   a public API operation and independent structural or pixel evidence support
   that attribution. Keep a disagreement with insufficient evidence open.
-- A failure involving the official package remains a failed interoperability
-  row. A missing or invalid reference output prevents a timing ratio for that
-  pair. Record the blocked pair and continue collecting results for unaffected
-  cases. A successful rerun or a separately restored package can supply new
-  evidence while retaining the original outcome.
+- A missing or invalid C++ output prevents a timing ratio for that pair. Record
+  the blocked pair and continue collecting results for unaffected cases.
 - Never trim an original DICOM frame, reconstruct its buffers, split a
   dataset into single-frame files, or substitute another package's output to
   pass an official interoperability row. Any derived stream used for diagnosis
@@ -404,11 +389,11 @@ the public DICOM correctness and interoperability checks for each family.
 
 | Family | Reference | Maximum encode ratio | Maximum decode ratio |
 | --- | --- | ---: | ---: |
-| RLE | fo-dicom.Codecs managed RLE | 1.00 | 1.00 |
+| RLE | PureCodecs round-trip only | n/a | n/a |
 | JPEG | libjpeg-turbo and the bundled IJG precision variants | 1.10 | 1.10 |
 | JPEG-LS | CharLS | 1.20 | 1.20 |
 | Classic JPEG 2000 | OpenJPEG | 1.20 | 1.20 |
-| HTJ2K | OpenJPH via the repaired fo-dicom.Codecs native bridge | 1.20 | 1.20 |
+| HTJ2K | OpenJPH C++ driver | 1.20 | 1.20 |
 
 After repeated measured optimization attempts (normally at least ten), the
 user permits a temporary per-case timing limit increased in `0.10x` steps,
@@ -420,9 +405,8 @@ original target. Raw experiment data belongs in `artifacts`, not new living
 requirements. No historical exception automatically applies to a changed
 corpus or profile.
 
-This repository's comparisons always use the NuGet packages' public APIs.
-Direct native-call benchmarks outside it require separate evidence and a
-clearly identified boundary.
+The C# side of this comparison uses the PureCodecs frame API. The C++ side is
+the checked-in benchmark driver and is timed at the same frame boundary.
 
 1. Qualify inputs and outputs before timing. For encode, use the same
    preloaded raw data and comparable effective settings. For decode, give
@@ -469,54 +453,6 @@ clearly identified boundary.
    the timing inconclusive until stable independent rounds resolve it.
    Profile reproducible misses separately to locate time in the codec
    algorithm, buffer allocation, copying, and pixel conversion.
-
-## Validating a Reference Wrapper Repair
-
-The retained [JPEG-LS color patch](reference-patches/fo-dicom-codecs-jpegls-color.patch)
-targets upstream tag `6.1.1` and changes its C# DICOM wrapper, not CharLS.
-It is research material under the upstream MS-PL license and copyright of
-fo-dicom contributors and Efferent Health. It is never linked into PureCodecs.
-
-To reproduce a repair comparison:
-
-1. Export upstream `Codec`, `Platform/fo-dicom`, `LICENSE.txt` and `README.md`
-   into a separate temporary directory. Apply the patch there using
-   `git apply --unidiff-zero --ignore-space-change`. Preserve local checkouts.
-   When exporting under this repository's `artifacts`, isolate the upstream
-   project from the parent's build properties with an empty
-   `Directory.Build.props` and use `-p:ManagePackageVersionsCentrally=false`
-   for packing. Do not export signing keys.
-2. Give the exported packaging project a unique prerelease version. Include
-   the unchanged, normally restored official native assets in the package:
-
-   ```xml
-   <ItemGroup>
-     <None Include="$(NuGetPackageRoot)fo-dicom.codecs/6.1.1/runtimes/**/*"
-           Pack="true" PackagePath="runtimes/%(RecursiveDir)%(Filename)%(Extension)" />
-   </ItemGroup>
-   ```
-
-3. Run `dotnet pack <project> -c Release -p:SignAssembly=false -o <feed>`.
-   Verify a complete managed library and all six official native assets;
-   compare those assets byte for byte with the official package. Keep
-   `AssemblyVersion` and `FileVersion` numeric when `Version` is a prerelease.
-   Do not build native sources.
-4. Add that feed and nuget.org to a temporary NuGet.Config. Temporarily select
-   the repair via the central `PackageVersion`, restore with `--configfile`,
-   then publish the benchmark into a separate artifact directory.
-   Alternatively copy `Directory.Packages.props` into the artifact feed,
-   select the repair there, and publish with
-   `-p:DirectoryPackagesPropsPath=<absolute-copy-path>` and
-   `-p:RestoreConfigFile=<absolute-config-path>`; this leaves the tracked
-   dependency declaration unchanged.
-5. Run the same original cases through the public APIs. Keep published and
-   repaired results separate. Do not replace DLLs, rewrite tags, edit streams
-   or classify results using package/runtime identity.
-6. Restore the official central dependency and rebuild the ordinary benchmark.
-
-A successful repair experiment does not fix the published package or turn its
-failed rows into passes. Keep the patch instructions here and current observed
-behavior in the verification baseline.
 
 ## Evidence and Stage Completion
 

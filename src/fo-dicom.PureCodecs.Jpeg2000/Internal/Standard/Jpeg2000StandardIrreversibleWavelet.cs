@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 
 namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 {
@@ -41,6 +42,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 single[i] = (float)data[i];
             }
 
+            Forward97HighThroughputInPlace(single, width, height, levels);
+            for (var i = 0; i < data.Length; i++)
+            {
+                data[i] = single[i];
+            }
+        }
+
+        public static void Forward97HighThroughputInPlace(float[] data, int width, int height, int levels)
+        {
             var currentWidth = width;
             var currentHeight = height;
             for (var level = 0; level < levels; level++)
@@ -50,15 +60,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     break;
                 }
 
-                Forward97_2D(single, currentWidth, currentHeight, width);
+                Forward97_2D(data, currentWidth, currentHeight, width);
                 currentWidth = (currentWidth + 1) >> 1;
                 currentHeight = (currentHeight + 1) >> 1;
             }
 
-            for (var i = 0; i < data.Length; i++)
-            {
-                data[i] = single[i];
-            }
         }
 
         public static void Inverse97(double[] data, int width, int height, int levels)
@@ -78,6 +84,24 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             int levels,
             bool useOpenJphNormalization)
         {
+            var single = new float[data.Length];
+            for (var i = 0; i < data.Length; i++)
+            {
+                single[i] = (float)data[i];
+            }
+
+            Inverse97InPlace(single, width, height, levels, useOpenJphNormalization);
+            for (var i = 0; i < data.Length; i++)
+            {
+                data[i] = single[i];
+            }
+        }
+
+        public static void Inverse97HighThroughputInPlace(float[] data, int width, int height, int levels) =>
+            Inverse97InPlace(data, width, height, levels, useOpenJphNormalization: true);
+
+        private static void Inverse97InPlace(float[] data, int width, int height, int levels, bool useOpenJphNormalization)
+        {
             var widths = new int[levels + 1];
             var heights = new int[levels + 1];
             widths[0] = width;
@@ -88,22 +112,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 heights[i] = (heights[i - 1] + 1) >> 1;
             }
 
-            // Both reference decoders run the irreversible transform in single precision, so the
-            // lifting is evaluated in float and the result is widened for the final rounding.
-            var single = new float[data.Length];
-            for (var i = 0; i < data.Length; i++)
-            {
-                single[i] = (float)data[i];
-            }
-
             for (var level = levels - 1; level >= 0; level--)
             {
-                Inverse97_2D(single, widths[level], heights[level], width, useOpenJphNormalization);
-            }
-
-            for (var i = 0; i < data.Length; i++)
-            {
-                data[i] = single[i];
+                Inverse97_2D(data, widths[level], heights[level], width, useOpenJphNormalization);
             }
         }
 
@@ -111,199 +122,250 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         {
             if (height > 1)
             {
-                var column = new float[height];
-                var columnWorkspace = new float[height];
-                for (var x = 0; x < width; x++)
-                {
-                    for (var y = 0; y < height; y++)
-                    {
-                        column[y] = data[(y * stride) + x];
-                    }
-
-                    Forward97_1DWithWorkspace(column, columnWorkspace);
-                    for (var y = 0; y < height; y++)
-                    {
-                        data[(y * stride) + x] = column[y];
-                    }
-                }
+                TransformColumns(data, width, height, stride, false, K97);
             }
 
             if (width > 1)
             {
-                var row = new float[width];
-                var rowWorkspace = new float[width];
+                var workspace = new float[width];
                 for (var y = 0; y < height; y++)
                 {
-                    Array.Copy(data, y * stride, row, 0, width);
-                    Forward97_1DWithWorkspace(row, rowWorkspace);
-                    Array.Copy(row, 0, data, y * stride, width);
+                    ForwardLine(data, y * stride, 1, workspace);
                 }
             }
         }
 
-        private static void Forward97_1D(float[] data)
-        {
+        private static void Forward97_1D(float[] data) =>
             Forward97_1DWithWorkspace(data, new float[data.Length]);
-        }
 
         private static void Forward97_1DWithWorkspace(float[] data, float[] workspace)
         {
-            var width = data.Length;
-            if (width <= 1)
+            if (data.Length > 1)
             {
-                return;
+                ForwardLine(data, 0, 1, workspace);
             }
-
-            var lowCount = (width + 1) >> 1;
-            var highCount = width - lowCount;
-            EncodeStep97(data, 0, 2, highCount, Math.Min(highCount, lowCount - 1), Alpha97);
-            EncodeStep97(data, 1, 1, lowCount, Math.Min(lowCount, highCount), Beta97);
-            EncodeStep97(data, 0, 2, highCount, Math.Min(highCount, lowCount - 1), Gamma97);
-            EncodeStep97(data, 1, 1, lowCount, Math.Min(lowCount, highCount), Delta97);
-
-            for (var i = 0; i < Math.Min(lowCount, highCount); i++)
-            {
-                data[2 * i] *= InvK97;
-                data[(2 * i) + 1] *= K97;
-            }
-
-            if (lowCount > highCount)
-            {
-                data[(lowCount - 1) * 2] *= InvK97;
-            }
-
-            for (var i = 0; i < lowCount; i++)
-            {
-                workspace[i] = data[2 * i];
-            }
-
-            for (var i = 0; i < highCount; i++)
-            {
-                workspace[lowCount + i] = data[(2 * i) + 1];
-            }
-
-            Array.Copy(workspace, data, width);
         }
 
-        private static void Inverse97_2D(
-            float[] data,
-            int width,
-            int height,
-            int stride,
-            bool useOpenJphNormalization)
+        private static void Inverse97_2D(float[] data, int width, int height, int stride, bool useOpenJphNormalization)
         {
+            var highScale = useOpenJphNormalization ? InvK97 : OpenJpegTwoInvK97Single;
             if (width > 1)
             {
-                var row = new float[width];
+                var workspace = new float[width];
                 for (var y = 0; y < height; y++)
                 {
-                    Array.Copy(data, y * stride, row, 0, width);
-                    Inverse97_1D(row, useOpenJphNormalization);
-                    Array.Copy(row, 0, data, y * stride, width);
+                    InverseLine(data, y * stride, 1, workspace, highScale);
                 }
             }
 
             if (height > 1)
             {
-                var column = new float[height];
-                for (var x = 0; x < width; x++)
+                TransformColumns(data, width, height, stride, true, highScale);
+            }
+        }
+
+        private static void ForwardLine(float[] data, int offset, int stride, float[] bands)
+        {
+            var low = (bands.Length + 1) / 2;
+            var high = bands.Length - low;
+            for (var i = 0; i < high; i++)
+            {
+                bands[i] = data[offset + 2 * i * stride];
+                bands[low + i] = data[offset + (2 * i + 1) * stride];
+            }
+
+            if (low > high)
+            {
+                bands[low - 1] = data[offset + 2 * (low - 1) * stride];
+            }
+
+            LiftBand(bands, low, high, 0, low, true, Alpha97);
+            LiftBand(bands, 0, low, low, high, false, Beta97);
+            LiftBand(bands, low, high, 0, low, true, Gamma97);
+            LiftBand(bands, 0, low, low, high, false, Delta97);
+            ScaleCopy(bands, 0, 1, data, offset, stride, low, InvK97);
+            ScaleCopy(bands, low, 1, data, offset + low * stride, stride, high, K97);
+        }
+
+        private static void InverseLine(float[] data, int offset, int stride, float[] bands, float highScale)
+        {
+            var low = (bands.Length + 1) / 2;
+            var high = bands.Length - low;
+            ScaleCopy(data, offset, stride, bands, 0, 1, low, K97);
+            ScaleCopy(data, offset + low * stride, stride, bands, low, 1, high, highScale);
+            LiftBand(bands, 0, low, low, high, false, -Delta97InverseSingle);
+            LiftBand(bands, low, high, 0, low, true, -Gamma97InverseSingle);
+            LiftBand(bands, 0, low, low, high, false, -Beta97InverseSingle);
+            LiftBand(bands, low, high, 0, low, true, -Alpha97InverseSingle);
+
+            for (var i = 0; i < high; i++)
+            {
+                data[offset + 2 * i * stride] = bands[i];
+                data[offset + (2 * i + 1) * stride] = bands[low + i];
+            }
+
+            if (low > high)
+            {
+                data[offset + 2 * (low - 1) * stride] = bands[low - 1];
+            }
+        }
+
+        private static void ScaleCopy(float[] source, int src, int srcStride, float[] destination, int dst, int dstStride, int count, float scale)
+        {
+            var i = 0;
+            if (Vector.IsHardwareAccelerated && srcStride == 1 && dstStride == 1)
+            {
+                var factor = new Vector<float>(scale);
+                for (; i <= count - Vector<float>.Count; i += Vector<float>.Count)
                 {
-                    for (var y = 0; y < height; y++)
+                    (new Vector<float>(source, src + i) * factor).CopyTo(destination, dst + i);
+                }
+            }
+
+            for (; i < count; i++)
+            {
+                destination[dst + i * dstStride] = source[src + i * srcStride] * scale;
+            }
+        }
+
+        private static void LiftBand(float[] bands, int dst, int count, int src, int neighbors, bool high, float coefficient)
+        {
+            var i = 0;
+            if (!high)
+            {
+                bands[dst] += (bands[src] + bands[src]) * coefficient;
+                i++;
+            }
+
+            var end = high ? neighbors - 1 : neighbors;
+            var left = high ? src : src - 1;
+            if (Vector.IsHardwareAccelerated)
+            {
+                var factor = new Vector<float>(coefficient);
+                for (; i <= end - Vector<float>.Count; i += Vector<float>.Count)
+                {
+                    var sum = new Vector<float>(bands, left + i) + new Vector<float>(bands, left + i + 1);
+                    (new Vector<float>(bands, dst + i) + sum * factor).CopyTo(bands, dst + i);
+                }
+            }
+
+            for (; i < end; i++)
+            {
+                bands[dst + i] += (bands[left + i] + bands[left + i + 1]) * coefficient;
+            }
+
+            if (i < count)
+            {
+                bands[dst + i] += (2 * bands[src + neighbors - 1]) * coefficient;
+            }
+        }
+
+        private static void TransformColumns(float[] data, int width, int height, int stride, bool inverse, float highScale)
+        {
+            var x = 0;
+            if (Vector.IsHardwareAccelerated && width >= Vector<float>.Count)
+            {
+                // Each lane holds an independent column. Keep one stripe in the workspace.
+                var bands = new Vector<float>[height];
+                var low = (height + 1) / 2;
+                var high = height - low;
+                var lowFactor = new Vector<float>(inverse ? K97 : InvK97);
+                var highFactor = new Vector<float>(highScale);
+                for (; x <= width - Vector<float>.Count; x += Vector<float>.Count)
+                {
+                    if (inverse)
                     {
-                        column[y] = data[(y * stride) + x];
-                    }
+                        for (var y = 0; y < low; y++)
+                        {
+                            bands[y] = new Vector<float>(data, y * stride + x) * lowFactor;
+                        }
 
-                    Inverse97_1D(column, useOpenJphNormalization);
-                    for (var y = 0; y < height; y++)
+                        for (var y = 0; y < high; y++)
+                        {
+                            bands[low + y] = new Vector<float>(data, (low + y) * stride + x) * highFactor;
+                        }
+
+                        LiftColumnBand(bands, 0, low, low, high, false, -Delta97InverseSingle);
+                        LiftColumnBand(bands, low, high, 0, low, true, -Gamma97InverseSingle);
+                        LiftColumnBand(bands, 0, low, low, high, false, -Beta97InverseSingle);
+                        LiftColumnBand(bands, low, high, 0, low, true, -Alpha97InverseSingle);
+                        for (var y = 0; y < low; y++)
+                        {
+                            bands[y].CopyTo(data, 2 * y * stride + x);
+                        }
+
+                        for (var y = 0; y < high; y++)
+                        {
+                            bands[low + y].CopyTo(data, (2 * y + 1) * stride + x);
+                        }
+                    }
+                    else
                     {
-                        data[(y * stride) + x] = column[y];
+                        for (var y = 0; y < low; y++)
+                        {
+                            bands[y] = new Vector<float>(data, 2 * y * stride + x);
+                        }
+
+                        for (var y = 0; y < high; y++)
+                        {
+                            bands[low + y] = new Vector<float>(data, (2 * y + 1) * stride + x);
+                        }
+
+                        LiftColumnBand(bands, low, high, 0, low, true, Alpha97);
+                        LiftColumnBand(bands, 0, low, low, high, false, Beta97);
+                        LiftColumnBand(bands, low, high, 0, low, true, Gamma97);
+                        LiftColumnBand(bands, 0, low, low, high, false, Delta97);
+                        for (var y = 0; y < low; y++)
+                        {
+                            (bands[y] * lowFactor).CopyTo(data, y * stride + x);
+                        }
+
+                        for (var y = 0; y < high; y++)
+                        {
+                            (bands[low + y] * highFactor).CopyTo(data, (low + y) * stride + x);
+                        }
+                    }
+                }
+            }
+
+            if (x < width)
+            {
+                var workspace = new float[height];
+                for (; x < width; x++)
+                {
+                    if (inverse)
+                    {
+                        InverseLine(data, x, stride, workspace, highScale);
+                    }
+                    else
+                    {
+                        ForwardLine(data, x, stride, workspace);
                     }
                 }
             }
         }
 
-        private static void Inverse97_1D(float[] data, bool useOpenJphNormalization)
+        private static void LiftColumnBand(Vector<float>[] bands, int dst, int count, int src, int neighbors, bool high, float coefficient)
         {
-            var width = data.Length;
-            if (width <= 1)
+            var factor = new Vector<float>(coefficient);
+            var i = 0;
+            if (!high)
             {
-                return;
+                bands[dst] += (bands[src] + bands[src]) * factor;
+                i++;
             }
 
-            var lowCount = (width + 1) >> 1;
-            var highCount = width - lowCount;
-            var temp = new float[width];
-            for (var i = 0; i < lowCount; i++)
+            var left = high ? src : src - 1;
+            var end = high ? neighbors - 1 : neighbors;
+            for (; i < end; i++)
             {
-                temp[2 * i] = data[i];
+                bands[dst + i] += (bands[left + i] + bands[left + i + 1]) * factor;
             }
 
-            for (var i = 0; i < highCount; i++)
+            if (i < count)
             {
-                temp[(2 * i) + 1] = data[lowCount + i];
-            }
-
-            Array.Copy(temp, data, width);
-            for (var i = 0; i < Math.Min(lowCount, highCount); i++)
-            {
-                data[2 * i] *= K97;
-                data[(2 * i) + 1] *= useOpenJphNormalization
-                    ? InvK97
-                    : OpenJpegTwoInvK97Single;
-            }
-
-            if (lowCount > highCount)
-            {
-                data[(lowCount - 1) * 2] *= K97;
-            }
-
-            EncodeStep97Inverse(data, 1, 1, lowCount, Math.Min(lowCount, highCount), -Delta97InverseSingle);
-            EncodeStep97Inverse(data, 0, 2, highCount, Math.Min(highCount, lowCount - 1), -Gamma97InverseSingle);
-            EncodeStep97Inverse(data, 1, 1, lowCount, Math.Min(lowCount, highCount), -Beta97InverseSingle);
-            EncodeStep97Inverse(data, 0, 2, highCount, Math.Min(highCount, lowCount - 1), -Alpha97InverseSingle);
-        }
-
-        private static void EncodeStep97(float[] data, int flStart, int fwStart, int end, int middle, float coefficient)
-        {
-            if (middle > 0)
-            {
-                var fw = fwStart;
-                var fl = flStart;
-                data[fw - 1] += (data[fl] + data[fw]) * coefficient;
-                fw += 2;
-                for (var i = 1; i < middle; i++)
-                {
-                    data[fw - 1] += (data[fw - 2] + data[fw]) * coefficient;
-                    fw += 2;
-                }
-            }
-
-            if (middle < end)
-            {
-                var fw = fwStart + (2 * middle);
-                data[fw - 1] += (2 * data[fw - 2]) * coefficient;
-            }
-        }
-
-        private static void EncodeStep97Inverse(float[] data, int flStart, int fwStart, int end, int middle, float coefficient)
-        {
-            if (middle > 0)
-            {
-                var fw = fwStart;
-                var fl = flStart;
-                data[fw - 1] += (data[fl] + data[fw]) * coefficient;
-                fw += 2;
-                for (var i = 1; i < middle; i++)
-                {
-                    data[fw - 1] += (data[fw - 2] + data[fw]) * coefficient;
-                    fw += 2;
-                }
-            }
-
-            if (middle < end)
-            {
-                var fw = fwStart + (2 * middle);
-                data[fw - 1] += (2 * data[fw - 2]) * coefficient;
+                var last = bands[src + neighbors - 1];
+                bands[dst + i] += (last + last) * factor;
             }
         }
     }

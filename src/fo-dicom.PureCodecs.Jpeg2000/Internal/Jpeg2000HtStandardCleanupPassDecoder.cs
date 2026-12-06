@@ -83,7 +83,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 return scratch;
             }
 
-            System.Array.Clear(scratch, 0, scratch.Length);
+            System.Array.Clear(scratch, 0, length);
             return scratch;
         }
 
@@ -576,6 +576,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             var dp = y * width;
             var prevVn = 0u;
             var vp = 0;
+            var hasBottom = y + 1 < height;
             for (var x = 0; x < width; sp += 2, vp++)
             {
                 var inf = scratch[sp];
@@ -586,9 +587,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     throw Jpeg2000Binary.CreateException($"HTJ2K cleanup pass has an invalid U value. U={u}, max={mmsbp2}, x={x}, y={y}, inf=0x{inf:X4}, uq={uq}.");
                 }
 
+                // A full significant column fits in one read for up to 16 bit-planes.
+                if ((inf & 0xF0) == 0xF0 && u > 1 && u <= 16 && hasBottom && x + 1 < width)
+                {
+                    DecodeSignificantColumn(reader, coefficients, dp, width, inf, u, bitPlane, out var leftVn);
+                    DecodeSignificantColumn(reader, coefficients, dp + 1, width, inf >> 2, u, bitPlane, out var rightVn);
+                    vScratch[vp] = prevVn | leftVn;
+                    prevVn = rightVn;
+                    dp += 2;
+                    x += 2;
+                    continue;
+                }
+
                 DecodeSample(reader, coefficients, dp, inf, u, bit: 0, bitPlane, out _);
                 uint vn;
-                if (y + 1 < height)
+                if (hasBottom)
                 {
                     DecodeSample(reader, coefficients, dp + width, inf, u, bit: 1, bitPlane, out vn);
                 }
@@ -608,7 +621,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 }
 
                 DecodeSample(reader, coefficients, dp, inf, u, bit: 2, bitPlane, out _);
-                if (y + 1 < height)
+                if (hasBottom)
                 {
                     DecodeSample(reader, coefficients, dp + width, inf, u, bit: 3, bitPlane, out prevVn);
                 }
@@ -634,8 +647,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 return 1;
             }
 
-            var emax = 31 - CountLeadingZeros((currentVn | nextVn) | 2u);
+            var emax = 31 - Jpeg2000BitPlaneMath.CountLeadingZeros((currentVn | nextVn) | 2u);
             return emax;
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private static void DecodeSignificantColumn(HtForwardSegmentReader reader, int[] coefficients, int index, int width, int inf, int u, int bitPlane, out uint bottomVn)
+        {
+            var topBits = u - ((inf >> 12) & 1);
+            var bottomBits = u - ((inf >> 13) & 1);
+            var packed = reader.ReadBits(topBits + bottomBits);
+            coefficients[index] = DecodeMagnitude(packed, topBits, inf, bitPlane, out _);
+            coefficients[index + width] = DecodeMagnitude(packed >> topBits, bottomBits, inf >> 1, bitPlane, out bottomVn);
         }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -647,15 +670,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 return;
             }
 
-            var magSgn = reader.Fetch();
-            var mn = uq - ((inf >> (12 + bit)) & 1);
-            reader.Advance(mn);
-            var sign = (magSgn & 1u) != 0;
+            inf >>= bit;
+            var mn = uq - ((inf >> 12) & 1);
+            coefficients[index] = DecodeMagnitude(reader.ReadBits(mn), mn, inf, bitPlane, out vn);
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private static int DecodeMagnitude(uint magSgn, int mn, int inf, int bitPlane, out uint vn)
+        {
             vn = magSgn & MaskLowBits(mn);
-            vn |= (uint)((inf >> (8 + bit)) & 1) << mn;
+            vn |= (uint)((inf >> 8) & 1) << mn;
             vn |= 1u;
             var magnitude = (vn + 2u) << (bitPlane - 1);
-            coefficients[index] = unchecked((int)(sign ? 0x80000000u | magnitude : magnitude));
+            return unchecked((int)((magSgn << 31) | magnitude));
         }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -664,53 +691,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return bitCount >= 32 ? uint.MaxValue : (1u << bitCount) - 1u;
         }
 
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        private static int CountLeadingZeros(uint value)
-        {
-            if (value == 0)
-            {
-                return 32;
-            }
-
-            var count = 0;
-            if ((value & 0xFFFF0000u) == 0)
-            {
-                count += 16;
-                value <<= 16;
-            }
-
-            if ((value & 0xFF000000u) == 0)
-            {
-                count += 8;
-                value <<= 8;
-            }
-
-            if ((value & 0xF0000000u) == 0)
-            {
-                count += 4;
-                value <<= 4;
-            }
-
-            if ((value & 0xC0000000u) == 0)
-            {
-                count += 2;
-                value <<= 2;
-            }
-
-            if ((value & 0x80000000u) == 0)
-            {
-                count++;
-            }
-
-            return count;
-        }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private static uint ReadTwoUShorts(ushort[] data, int index)
         {
-            var low = index >= 0 && index < data.Length ? data[index] : 0;
-            var high = index + 1 >= 0 && index + 1 < data.Length ? data[index + 1] : 0;
-            return (uint)(low | (high << 16));
+            return (uint)(data[index] | (data[index + 1] << 16));
         }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -993,6 +978,20 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             {
                 _tmp >>= bits;
                 _bits -= bits;
+            }
+
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+            public uint ReadBits(int bits)
+            {
+                // Even a zero-length sample obtains its sign from the next bit.
+                while (_bits < Math.Max(1, bits))
+                {
+                    ReadWord();
+                }
+
+                var value = (uint)_tmp;
+                Advance(bits);
+                return value;
             }
 
             private void ReadByte()

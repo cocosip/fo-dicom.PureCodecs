@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
@@ -11,7 +10,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private const int ContextUniform = 18;
         private const uint Significant = 0x0001;
         private const uint Refined = 0x0002;
-        private const uint Visited = 0x0004;
+        // The high byte records the most recent significance propagation plane plus one.
+        private const int VisitShift = 24;
         private const uint SigN = 0x0010;
         private const uint SigS = 0x0020;
         private const uint SigW = 0x0040;
@@ -48,13 +48,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         /// </summary>
         private readonly int[] _stripeSignificant;
         private readonly int[] _stripeNeighborSignificant;
-        private readonly int _orientation;
         private readonly int _generatorOrientation;
         private readonly byte _codeBlockStyle;
-        private readonly int _level;
-        private readonly int _qmfbid;
-        private readonly double _stepSize;
-        private readonly double _mctNorm;
+        private readonly double _distortionScale;
         private readonly int _inputShift;
         private Jpeg2000StandardMqEncoder? _mq;
         private int _bitPlane;
@@ -75,13 +71,16 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             _width = width;
             _height = height;
             _stride = width + 2;
-            _orientation = orientation;
             _generatorOrientation = orientation == 1 ? 2 : orientation == 2 ? 1 : orientation;
             _codeBlockStyle = codeBlockStyle;
-            _level = level;
-            _qmfbid = qmfbid;
-            _stepSize = stepSize <= 0 ? 1.0 : stepSize;
-            _mctNorm = mctNorm <= 0 ? 1.0 : mctNorm;
+            var norm = qmfbid == 1 ? DwtNorm53(level, orientation) : DwtNorm97(level, orientation);
+            stepSize = stepSize <= 0 ? 1.0 : stepSize;
+            if (qmfbid == 0)
+            {
+                stepSize /= 1 << GainBits(orientation);
+            }
+
+            _distortionScale = (mctNorm <= 0 ? 1.0 : mctNorm) * norm * stepSize;
             _inputShift = inputShift;
             _data = new int[(width + 2) * (height + 2)];
             _flags = new uint[(width + 2) * (height + 2)];
@@ -106,40 +105,47 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public byte[] Encode(int[] data, int passCount, out int[] passLengths, out byte[][] passSnapshots, out double[] passDistortions)
         {
-            var lengths = new List<int>();
-            var snapshots = new List<byte[]>();
-            var distortions = new List<double>();
+            if (_mq != null)
+            {
+                Array.Clear(_flags, 0, _flags.Length);
+                Array.Clear(_stripeSignificant, 0, _stripeSignificant.Length);
+                Array.Clear(_stripeNeighborSignificant, 0, _stripeNeighborSignificant.Length);
+            }
+
+            var maxMagnitude = 0;
             for (var y = 0; y < _height; y++)
             {
+                var index = ToIndex(0, y);
                 for (var x = 0; x < _width; x++)
                 {
-                    var value = data[(y * _width) + x];
-                    _data[ToIndex(x, y)] = _inputShift == 0 ? value : value << _inputShift;
+                    var value = data[(y * _width) + x] << _inputShift;
+                    var magnitude = value < 0 ? -value : value;
+                    _data[index + x] = magnitude;
+                    _flags[index + x] = value < 0 ? Sign : 0;
+                    maxMagnitude = Math.Max(maxMagnitude, magnitude);
                 }
             }
 
-            var maxBitPlane = FindMaxBitPlane();
+            var maxBitPlane = 31 - Jpeg2000BitPlaneMath.CountLeadingZeros((uint)maxMagnitude);
             if (maxBitPlane < 0 || passCount <= 0)
             {
-                passLengths = ArrayEmptyInt();
-                passSnapshots = new byte[0][];
-                passDistortions = ArrayEmptyDouble();
-                return ArrayEmpty();
+                passLengths = Array.Empty<int>();
+                passSnapshots = Array.Empty<byte[]>();
+                passDistortions = Array.Empty<double>();
+                return Array.Empty<byte>();
             }
 
+            var actualPassCount = Math.Min(passCount, 1 + (maxBitPlane * 3));
+            passLengths = new int[actualPassCount];
+            passSnapshots = new byte[actualPassCount][];
+            passDistortions = new double[actualPassCount];
             _mq = new Jpeg2000StandardMqEncoder(19);
             ResetMqContexts();
 
-
             var pass = 0;
             var passType = 2;
-            for (_bitPlane = maxBitPlane; _bitPlane >= 0 && pass < passCount;)
+            for (_bitPlane = maxBitPlane; pass < actualPassCount;)
             {
-                if (passType == 0 || (passType == 2 && pass == 0))
-                {
-                    ClearVisited();
-                }
-
                 _normalizedMseDecrease = 0;
                 switch (passType)
                 {
@@ -167,11 +173,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     ResetMqContexts();
                 }
 
-                pass++;
-                lengths.Add(Mq.CurrentLength + 3);
-                snapshots.Add(Array.Empty<byte>());
+                passLengths[pass] = Mq.CurrentLength + 3;
+                passSnapshots[pass] = Array.Empty<byte>();
                 var jpeg2000BitPlane = Math.Max(0, _bitPlane - 6);
-                distortions.Add((distortions.Count == 0 ? 0.0 : distortions[distortions.Count - 1]) + GetWeightedMseDecrease(_normalizedMseDecrease, jpeg2000BitPlane));
+                passDistortions[pass] = (pass == 0 ? 0.0 : passDistortions[pass - 1]) + GetWeightedMseDecrease(_normalizedMseDecrease, jpeg2000BitPlane);
+                pass++;
                 if (passType == 2)
                 {
                     passType = 0;
@@ -184,34 +190,16 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
 
             var result = Mq.Flush();
-            for (var i = 0; i < lengths.Count; i++)
+            for (var i = 0; i < passLengths.Length; i++)
             {
-                if (lengths[i] > result.Length)
+                var length = Math.Min(passLengths[i], result.Length);
+                if (length > 0 && result[length - 1] == 0xFF)
                 {
-                    lengths[i] = result.Length;
+                    length--;
                 }
+                passLengths[i] = length;
             }
 
-            for (var i = lengths.Count - 1; i >= 0; i--)
-            {
-                var previous = i + 1 < lengths.Count ? lengths[i + 1] : result.Length;
-                if (lengths[i] > previous)
-                {
-                    lengths[i] = previous;
-                }
-            }
-
-            for (var i = 0; i < lengths.Count; i++)
-            {
-                if (lengths[i] > 0 && result[lengths[i] - 1] == 0xFF)
-                {
-                    lengths[i]--;
-                }
-            }
-
-            passLengths = lengths.ToArray();
-            passSnapshots = snapshots.ToArray();
-            passDistortions = distortions.ToArray();
             return result;
         }
 
@@ -223,6 +211,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var width = _width;
             var height = _height;
             var bitPlane = _bitPlane;
+            var visit = (uint)(bitPlane + 1) << VisitShift;
             var mq = Mq;
             var stripes = _stripeNeighborSignificant;
             for (var stripe = 0; stripe < height; stripe += 4)
@@ -233,6 +222,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 }
 
                 var rows = height - stripe < 4 ? height - stripe : 4;
+                if (_stripeSignificant[stripe >> 2] == rows * width)
+                {
+                    continue;
+                }
+
                 for (var x = 0; x < width; x++)
                 {
                     var index = ((stripe + 1) * stride) + x + 1;
@@ -245,13 +239,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         }
 
                         var value = samples[index];
-                        var significant = ((value < 0 ? -value : value) >> bitPlane) & 1;
+                        var significant = (value >> bitPlane) & 1;
                         mq.Encode(significant, GetZeroCodingContext(flag));
-                        flags[index] = flag | Visited;
+                        flags[index] = (flag & 0x00FFFFFFU) | visit;
                         if (significant != 0)
                         {
                             _normalizedMseDecrease += GetNormalizedMseDecreaseForSignificance(index);
-                            SetSignificant(x, stripe + dy, index);
+                            SetSignificant(stripe + dy, index);
                         }
                     }
                 }
@@ -267,6 +261,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var height = _height;
             var mq = Mq;
             var stripes = _stripeSignificant;
+            var bitPlane = _bitPlane;
+            var visit = (uint)(bitPlane + 1);
+            var mseShift = Math.Max(0, bitPlane - 6);
+            var mseOffset = mseShift == 0 ? 0 : 128;
             for (var stripe = 0; stripe < height; stripe += 4)
             {
                 if (stripes[stripe >> 2] == 0)
@@ -281,13 +279,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     for (var dy = 0; dy < rows; dy++, index += stride)
                     {
                         var flag = flags[index];
-                        if ((flag & Significant) == 0 || (flag & Visited) != 0)
+                        if ((flag & Significant) == 0 || (flag >> VisitShift) == visit)
                         {
                             continue;
                         }
 
-                        _normalizedMseDecrease += GetNormalizedMseDecreaseForRefinement(index);
-                        mq.Encode(MagnitudeBit(index), GetMagnitudeContext(flag));
+                        var magnitude = samples[index];
+                        _normalizedMseDecrease += _refinementMseDecrease[mseOffset + ((magnitude >> mseShift) & 127)];
+                        mq.Encode((magnitude >> bitPlane) & 1, GetMagnitudeContext(flag));
                         flags[index] = flag | Refined;
                     }
                 }
@@ -304,6 +303,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var bitPlane = _bitPlane;
             var mq = Mq;
             var significantStripes = _stripeSignificant;
+            var visit = (uint)(bitPlane + 1);
             for (var stripe = 0; stripe < height; stripe += 4)
             {
                 var stripeRows = height - stripe < 4 ? height - stripe : 4;
@@ -317,29 +317,22 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 for (var x = 0; x < width; x++)
                 {
                     var columnIndex = baseIndex + x;
-                    var canRunLength = fullStripe;
+                    // Propagation only visits samples with a significant neighbor.
+                    var canRunLength = fullStripe && ((flags[columnIndex] | flags[columnIndex + stride] |
+                        flags[columnIndex + 2 * stride] | flags[columnIndex + 3 * stride]) & (Significant | SigNeighbors)) == 0;
                     var runLengthPosition = -1;
                     if (canRunLength)
                     {
                         var index = columnIndex;
                         for (var dy = 0; dy < 4; dy++, index += stride)
                         {
-                            var flag = flags[index];
-                            if ((flag & (Visited | Significant | SigNeighbors)) != 0)
-                            {
-                                canRunLength = false;
-                                break;
-                            }
-
-                            if (runLengthPosition < 0 && (((samples[index] < 0 ? -samples[index] : samples[index]) >> bitPlane) & 1) != 0)
+                            if (((samples[index] >> bitPlane) & 1) != 0)
                             {
                                 runLengthPosition = dy;
+                                break;
                             }
                         }
-                    }
 
-                    if (canRunLength)
-                    {
                         mq.Encode(runLengthPosition >= 0 ? 1 : 0, ContextRunLength);
                         if (runLengthPosition < 0)
                         {
@@ -350,18 +343,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         mq.Encode(runLengthPosition & 1, ContextUniform);
                     }
 
-                    var sampleIndex = columnIndex;
-                    for (var dy = 0; dy < stripeRows; dy++, sampleIndex += stride)
+                    var startRow = canRunLength ? runLengthPosition : 0;
+                    var sampleIndex = columnIndex + startRow * stride;
+                    for (var dy = startRow; dy < stripeRows; dy++, sampleIndex += stride)
                     {
-                        if (canRunLength && dy < runLengthPosition)
-                        {
-                            continue;
-                        }
-
                         var flag = flags[sampleIndex];
-                        if ((flag & Visited) != 0 || (flag & Significant) != 0)
+                        if ((flag & Significant) != 0 || (flag >> VisitShift) == visit)
                         {
-                            flags[sampleIndex] &= ~Visited;
                             continue;
                         }
 
@@ -369,34 +357,27 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         if (!significant)
                         {
                             var value = samples[sampleIndex];
-                            significant = ((((value < 0 ? -value : value) >> bitPlane) & 1) != 0);
+                            significant = ((value >> bitPlane) & 1) != 0;
                             mq.Encode(significant ? 1 : 0, GetZeroCodingContext(flag));
                         }
 
                         if (significant)
                         {
                             _normalizedMseDecrease += GetNormalizedMseDecreaseForSignificance(sampleIndex);
-                            SetSignificant(x, stripe + dy, sampleIndex);
+                            SetSignificant(stripe + dy, sampleIndex);
                         }
-
-                        flags[sampleIndex] &= ~Visited;
                     }
                 }
             }
         }
 
-        private void SetSignificant(int x, int y, int index)
+        private void SetSignificant(int y, int index)
         {
-            var signBit = _data[index] < 0 ? 1 : 0;
             var flags = _flags[index];
+            var signBit = (flags & Sign) == 0 ? 0 : 1;
             var signEntry = _signCodingTables[(int)(((flags >> 4) & 0x0F) | ((flags >> 9) & 0xF0))];
             Mq.Encode(signBit ^ (signEntry >> 8), signEntry & 0xFF);
-            if (signBit != 0)
-            {
-                _flags[index] |= Sign;
-            }
-
-            _flags[index] |= Significant;
+            _flags[index] = flags | Significant;
             var stripe = y >> 2;
             _stripeSignificant[stripe]++;
             _stripeNeighborSignificant[stripe] = 1;
@@ -410,46 +391,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 _stripeNeighborSignificant[stripe + 1] = 1;
             }
 
-            UpdateNeighbors(x, y, index);
+            UpdateNeighbors(y, index);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private bool IsSignificant(int index)
-        {
-            var value = _data[index];
-            if (value < 0)
-            {
-                value = -value;
-            }
-
-            return ((value >> _bitPlane) & 1) != 0;
-        }
-
-        private int MagnitudeBit(int index)
-        {
-            var value = _data[index];
-            if (value < 0)
-            {
-                value = -value;
-            }
-
-            return (value >> _bitPlane) & 1;
-        }
-
         private int GetNormalizedMseDecreaseForSignificance(int index)
         {
             var bitPlane = _bitPlane > 6 ? _bitPlane - 6 : 0;
-            var value = Abs(_data[index]);
-            var lookup = bitPlane > 0 ? (value >> bitPlane) & 0x7F : value & 0x7F;
+            var lookup = (_data[index] >> bitPlane) & 0x7F;
             return _significanceMseDecrease[(bitPlane > 0 ? 128 : 0) + lookup];
-        }
-
-        private int GetNormalizedMseDecreaseForRefinement(int index)
-        {
-            var bitPlane = _bitPlane > 6 ? _bitPlane - 6 : 0;
-            var value = Abs(_data[index]);
-            var lookup = bitPlane > 0 ? (value >> bitPlane) & 0x7F : value & 0x7F;
-            return _refinementMseDecrease[(bitPlane > 0 ? 128 : 0) + lookup];
         }
 
         private static int[] BuildSignificanceMseDecrease()
@@ -503,16 +453,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 return 0.0;
             }
 
-            var waveletNorm = _qmfbid == 1
-                ? DwtNorm53(_level, _orientation)
-                : DwtNorm97(_level, _orientation);
-            var stepSize = _stepSize;
-            if (_qmfbid == 0)
-            {
-                stepSize /= 1 << GainBits(_orientation);
-            }
-
-            var scaled = _mctNorm * waveletNorm * stepSize * (1 << bitPlane);
+            var scaled = _distortionScale * (1 << bitPlane);
             return scaled * scaled * normalizedMseDecrease / 8192.0;
         }
 
@@ -539,38 +480,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private static int GainBits(int orientation)
         {
             return orientation == 3 ? 2 : orientation == 0 ? 0 : 1;
-        }
-
-        private static int Abs(int value)
-        {
-            return value < 0 ? -value : value;
-        }
-
-        private int FindMaxBitPlane()
-        {
-            var max = 0;
-            foreach (var value in _data)
-            {
-                var abs = value < 0 ? -value : value;
-                if (abs > max)
-                {
-                    max = abs;
-                }
-            }
-
-            if (max == 0)
-            {
-                return -1;
-            }
-
-            var bitPlane = 0;
-            while (max > 0)
-            {
-                max >>= 1;
-                bitPlane++;
-            }
-
-            return bitPlane - 1;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -755,7 +664,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void UpdateNeighbors(int x, int y, int index)
+        private void UpdateNeighbors(int y, int index)
         {
             var negative = (_flags[index] & Sign) != 0;
             if (!IsVerticallyCausalStripeBoundary(y))
@@ -788,19 +697,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void Mark(int index, uint significantFlag, uint signFlag)
         {
-            _flags[index] |= significantFlag;
-            if (signFlag != 0)
-            {
-                _flags[index] |= signFlag;
-            }
-        }
-
-        private void ClearVisited()
-        {
-            for (var i = 0; i < _flags.Length; i++)
-            {
-                _flags[i] &= ~Visited;
-            }
+            _flags[index] |= significantFlag | signFlag;
         }
 
         private int ToIndex(int x, int y)
@@ -813,20 +710,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             get { return _mq ?? throw Jpeg2000Binary.CreateException("JPEG 2000 MQ encoder is not initialized."); }
         }
 
-        private static byte[] ArrayEmpty()
-        {
-            return new byte[0];
-        }
-
-        private static int[] ArrayEmptyInt()
-        {
-            return new int[0];
-        }
-
-        private static double[] ArrayEmptyDouble()
-        {
-            return new double[0];
-        }
     }
 
     internal sealed class Jpeg2000StandardMqEncoder
@@ -898,24 +781,24 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             if (bit == cx >> 7)
             {
                 _a -= qe;
-                if ((_a & 0x8000) == 0)
+                if (_a >= 0x8000)
                 {
-                    if (_a < qe)
-                    {
-                        _a = qe;
-                    }
-                    else
-                    {
-                        _c += qe;
-                    }
+                    _c += qe;
+                    return;
+                }
 
-                    _contexts[context] = (byte)((entry >> 16) & 0xFF);
-                    Renorm();
+                if (_a < qe)
+                {
+                    _a = qe;
                 }
                 else
                 {
                     _c += qe;
                 }
+
+                _contexts[context] = (byte)(entry >> 16);
+                // The larger half of a normalized interval always needs just one shift.
+                ShiftOne();
             }
             else
             {
@@ -930,7 +813,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 }
 
                 _contexts[context] = (byte)((entry >> 24) & 0xFF);
-                Renorm();
+                if (_a >= 0x4000)
+                {
+                    ShiftOne();
+                }
+                else
+                {
+                    ShiftInterval(Jpeg2000BitPlaneMath.CountLeadingZeros(_a) - 16);
+                }
             }
         }
 
@@ -990,21 +880,30 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void Renorm()
+        private void ShiftOne()
         {
-            while (_a < 0x8000)
+            _a <<= 1;
+            _c <<= 1;
+            if (--_ct == 0)
             {
-                _a <<= 1;
-                _c <<= 1;
-                _ct--;
-                if (_ct == 0)
-                {
-                    ByteOut();
-                }
+                ByteOut();
             }
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void ShiftInterval(int count)
+        {
+            _a <<= count;
+            while (count >= _ct)
+            {
+                count -= _ct;
+                _c <<= _ct;
+                ByteOut();
+            }
+
+            _c <<= count;
+            _ct -= count;
+        }
+
         private void ByteOut()
         {
             if (_bp + 1 >= _buffer.Length)

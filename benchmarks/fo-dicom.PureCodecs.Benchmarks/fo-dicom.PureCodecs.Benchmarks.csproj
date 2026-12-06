@@ -9,7 +9,6 @@
 
   <ItemGroup>
     <PackageReference Include="BenchmarkDotNet" />
-    <PackageReference Include="fo-dicom.Codecs" />
   </ItemGroup>
 
   <ItemGroup>

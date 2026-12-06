@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Generic;
+using System.Numerics;
 
 namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 {
@@ -65,24 +65,39 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return mantissa / Math.Pow(2, 31 - kMax);
         }
 
-        public static double[] FromSignMagnitude(IReadOnlyList<int> coefficients, double delta)
+        public static void FromSignMagnitude(int[] coefficients, float delta, float[] samples, int offset, int stride, int width, int height)
         {
-            var samples = new double[coefficients.Count];
-            var singleDelta = (float)delta;
-            for (var i = 0; i < coefficients.Count; i++)
+            var scale = new Vector<float>(delta);
+            var signMask = new Vector<int>(int.MinValue);
+            var magnitudeMask = new Vector<int>(int.MaxValue);
+            var src = 0;
+            for (var row = 0; row < height; row++, offset += stride)
             {
-                var value = unchecked((uint)coefficients[i]);
-                var magnitude = (float)(value & 0x7FFFFFFFu) * singleDelta;
-                samples[i] = (value & 0x80000000u) != 0 ? -magnitude : magnitude;
-            }
+                var x = 0;
+                if (Vector.IsHardwareAccelerated)
+                {
+                    for (; x <= width - Vector<int>.Count; x += Vector<int>.Count, src += Vector<int>.Count)
+                    {
+                        var values = new Vector<int>(coefficients, src);
+                        var magnitudes = Vector.ConvertToSingle(values & magnitudeMask) * scale;
+                        var signed = Vector.AsVectorInt32(magnitudes) ^ (values & signMask);
+                        Vector.AsVectorSingle(signed).CopyTo(samples, offset + x);
+                    }
+                }
 
-            return samples;
+                for (; x < width; x++, src++)
+                {
+                    var value = coefficients[src];
+                    var magnitude = (float)(value & int.MaxValue) * delta;
+                    samples[offset + x] = value < 0 ? -magnitude : magnitude;
+                }
+            }
         }
 
         public static int[] ToSignMagnitude(double[] coefficients, double delta)
         {
             var scaled = new int[coefficients.Length];
-            var deltaInv = delta > 0 ? 1.0 / delta : 1.0;
+            var deltaInv = delta > 0 ? 1.0f / (float)delta : 1.0f;
             for (var i = 0; i < coefficients.Length; i++)
             {
                 scaled[i] = ToSignMagnitudeValue(coefficients[i], deltaInv);
@@ -91,9 +106,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return scaled;
         }
 
-        public static int ToSignMagnitudeValue(double value, double deltaInv)
+        public static int ToSignMagnitudeValue(double value, float deltaInv)
         {
-            var t = TruncateToInt32((float)(value * deltaInv));
+            var t = RoundToInt32((float)value * deltaInv);
             var sign = t < 0 ? 0x80000000u : 0u;
             var magnitude = (uint)(t < 0 ? -t : t);
             return unchecked((int)(sign | magnitude));
@@ -127,7 +142,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return (ushort)((exponent << 11) | mantissa);
         }
 
-        private static int TruncateToInt32(float value)
+        private static int RoundToInt32(float value)
         {
             if (value >= int.MaxValue)
             {
@@ -139,7 +154,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 return int.MinValue;
             }
 
-            return value >= 0 ? (int)Math.Floor(value) : (int)Math.Ceiling(value);
+            return (int)Math.Round(value, MidpointRounding.ToEven);
         }
 
         private static double OrientationGain(int orientation)

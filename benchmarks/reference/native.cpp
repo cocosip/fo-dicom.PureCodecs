@@ -278,6 +278,9 @@ static Measurement measure(const Frame& frame, unsigned syntax, bool encode, uns
     };
     const auto length = operation();
     if (!length || length > output.size()) throw std::runtime_error("native codec failed");
+    for (unsigned i = 1; i < 5; ++i) {
+        if (operation() != length) throw std::runtime_error("native codec returned a different length during warm-up");
+    }
     std::vector<double> timings;
     timings.reserve(runs);
     for (unsigned i = 0; i < runs; ++i) {

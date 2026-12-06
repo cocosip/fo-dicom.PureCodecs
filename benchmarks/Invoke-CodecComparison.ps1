@@ -31,7 +31,9 @@ if (-not $PSBoundParameters.ContainsKey('Rounds') -and @($Format -like 'jpeg_*')
 }
 $repo = Split-Path $PSScriptRoot -Parent
 $executable = Join-Path $PSScriptRoot 'fo-dicom.PureCodecs.Benchmarks/bin/Release/net10.0/fo-dicom.PureCodecs.Benchmarks.dll'
+$native = Join-Path $repo 'artifacts/benchmarks-native/native-bench.exe'
 if (-not (Test-Path -LiteralPath $executable)) { throw 'Build the benchmark project in Release first.' }
+if (-not (Test-Path -LiteralPath $native)) { throw 'Build benchmarks/reference/native-bench.exe first.' }
 $manifest = Join-Path $PSScriptRoot 'fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/hashes.json'
 Assert-ComparisonFixtures (Join-Path (Split-Path $executable) 'ComparisonFixtures') $manifest
 $pinCpu = $PSBoundParameters.ContainsKey('Cpu')
@@ -58,12 +60,16 @@ try {
         TieredCompilation = $env:DOTNET_TieredCompilation
         PowerPlan = (powercfg /getactivescheme | Out-String).Trim()
         StartingRevision = (git rev-parse HEAD)
-        Boundary = 'IDicomCodec'
+        Boundary = 'PureCodecs frame API versus benchmarks/reference C++ frame API'
     } | ConvertTo-Json | Set-Content (Join-Path $root 'host.json')
     foreach ($syntax in $Format) {
         for ($round = 1; $round -le $Rounds; $round++) {
             $directory = Join-Path $root "$syntax-$round"
-            $arguments = @($executable, '--compare', '--full', '--format', $syntax,
+            if ($syntax -eq 'rle') {
+                Write-Warning 'Skipping rle: benchmarks/reference has no C/C++ RLE implementation.'
+                continue
+            }
+            $arguments = @($executable, '--compare-native', $native, '--format', $syntax,
                 '--runs', $Runs, '--output', $directory)
             if ($pinCpu) { $arguments += @('--cpu', $Cpu) }
             if ($Case) { $arguments += @('--case', $Case) }
@@ -71,15 +77,33 @@ try {
             if ($FrameTiming) { $arguments += '--frame-timing' }
             & dotnet @arguments 2>&1 | Tee-Object -FilePath (Join-Path $root "$syntax-$round.log") | Write-Host
             $runExit = $LASTEXITCODE
-            if ($runExit -ne 0) { $failures += "${syntax}/${round}: comparison exit $runExit" }
-            $report = Join-Path $directory 'comparison.jsonl'
+            $report = Join-Path $directory 'frames.jsonl'
             if (-not (Test-Path $report)) { throw "Missing comparison report: $report" }
+            $failureCountBeforeRound = $failures.Count
             foreach ($row in (Get-Content $report | ConvertFrom-Json)) {
-                if ($row.Error) { $failures += "${syntax}/${round}/$($row.Name): $($row.Error)" }
+                if ($row.Error) {
+                    $failures += "${syntax}/${round}/$($row.Name): $($row.Error)"
+                    continue
+                }
+                if ($null -ne $row.PureMs) {
+                    $batches += [pscustomobject]@{ Format = $row.Format; Name = $row.Name; Operation = $row.Operation
+                        Worker = 'pure'; Milliseconds = $row.PureMs; Runs = $Runs; Round = $round }
+                    $batches += [pscustomobject]@{ Format = $row.Format; Name = $row.Name; Operation = $row.Operation
+                        Worker = 'reference'; Milliseconds = $row.NativeMs; Runs = $Runs; Round = $round }
+                }
+                if ($row.Binary.FirstDifference -ne $null) {
+                    $failures += "${syntax}/${round}/$($row.Name)/$($row.Operation): encoded or decoded bytes differ"
+                }
+                if ($null -ne $row.SourceLimit -and $row.SourceMaximumError -gt $row.SourceLimit) {
+                    $failures += "${syntax}/${round}/$($row.Name)/$($row.Operation): source maximum error " +
+                        "$($row.SourceMaximumError) exceeds $($row.SourceLimit)"
+                }
+                if ($row.SourceLimit -eq 0 -and $row.SourceBytesEqual -eq $false) {
+                    $failures += "${syntax}/${round}/$($row.Name)/$($row.Operation): lossless decode changed source bytes"
+                }
             }
-            foreach ($batch in (Get-Content (Join-Path $directory 'batches.jsonl') | ConvertFrom-Json)) {
-                $batch | Add-Member NoteProperty Round $round
-                $batches += $batch
+            if ($runExit -ne 0 -and $failures.Count -eq $failureCountBeforeRound) {
+                $failures += "${syntax}/${round}: comparison exited $runExit without a row-level failure"
             }
         }
     }
@@ -90,7 +114,7 @@ try {
         $medians = @{}
         foreach ($side in 'pure', 'reference') {
             $sideBatches = @($group.Group | Where-Object Worker -eq $side)
-            if ($sideBatches.Count -ne 2 * $Rounds) { $failures += "Missing batches: $($group.Name)/$side" }
+            if ($sideBatches.Count -ne $Rounds) { $failures += "Missing batches: $($group.Name)/$side" }
             $operations = ($sideBatches | Measure-Object Runs -Sum).Sum
             $means[$side] = ($sideBatches | ForEach-Object { $_.Milliseconds * $_.Runs } | Measure-Object -Sum).Sum / $operations
             $roundMeans = @($sideBatches | Group-Object Round | ForEach-Object {
@@ -100,7 +124,7 @@ try {
         }
         $weightedMean = $row.Operation -eq 'encode' -and $row.Format -notlike 'jpeg_*'
         $ratio = if ($weightedMean) { $means.pure / $means.reference } else { $medians.pure / $medians.reference }
-        $limit = $row.Limit
+        $limit = if ($row.Format -like 'jpeg_*') { 1.10 } else { 1.20 }
         $roundRatios = @($group.Group | Group-Object Round | ForEach-Object {
             $a = ($_.Group | Where-Object Worker -eq 'pure' | Measure-Object Milliseconds -Average).Average
             $b = ($_.Group | Where-Object Worker -eq 'reference' | Measure-Object Milliseconds -Average).Average

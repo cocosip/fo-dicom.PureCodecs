@@ -51,13 +51,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 var r = (float)values[0][i];
                 var g = (float)values[1][i];
                 var b = (float)values[2][i];
-                var y = (AlphaR * r) + (AlphaG * g) + (AlphaB * b);
-                values[0][i] = y;
-                values[1][i] = BetaCb * (b - y);
-                values[2][i] = BetaCr * (r - y);
+                ForwardIct(r, g, b, out values[0][i], out values[1][i], out values[2][i]);
             }
 
             return values;
+        }
+
+        public static void ForwardIct(float r, float g, float b, out double luma, out double cb, out double cr)
+        {
+            var y = (AlphaR * r) + (AlphaG * g) + (AlphaB * b);
+            luma = y;
+            cb = BetaCb * (b - y);
+            cr = BetaCr * (r - y);
         }
     }
 }

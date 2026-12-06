@@ -33,8 +33,41 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         };
 
+        // Bits 0..15 contain Qe. The upper bytes select the next LPS and MPS states.
+        // The top bit of each state's index is its MPS.
+        private static readonly uint[] States = BuildStates();
+        private static readonly byte[] LeadingZeros = BuildLeadingZeros();
+
+        private static uint[] BuildStates()
+        {
+            var states = new uint[256];
+            for (var mps = 0; mps <= 1; mps++)
+            {
+                for (var state = 0; state < Qe.Length; state++)
+                {
+                    var nextMps = Nmps[state] | (mps << 7);
+                    var nextLps = Nlps[state] | ((mps ^ Switch[state]) << 7);
+                    states[state | (mps << 7)] = Qe[state] | ((uint)nextLps << 16) | ((uint)nextMps << 24);
+                }
+            }
+
+            return states;
+        }
+
+        private static byte[] BuildLeadingZeros()
+        {
+            var counts = new byte[256];
+            counts[0] = 8;
+            for (var value = 1; value < counts.Length; value++)
+            {
+                counts[value] = (byte)(counts[value >> 1] - 1);
+            }
+
+            return counts;
+        }
+
         private readonly byte[] _data;
-        private readonly byte[] _contexts;
+        private readonly uint[] _contexts;
         private int _position;
         private uint _a;
         private uint _c;
@@ -50,8 +83,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             _data[_data.Length - 2] = 0xFF;
             _data[_data.Length - 1] = 0xFF;
-            _contexts = new byte[contextCount];
-            _a = 0x8000;
+            _contexts = new uint[contextCount];
+            ResetContexts();
             _c = (uint)_data[0] << 16;
             ByteIn();
             _c <<= 7;
@@ -61,78 +94,62 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public void SetContextState(int context, byte state)
         {
-            _contexts[context] = state;
+            _contexts[context] = States[state];
         }
 
         public void ResetContexts()
         {
-            System.Array.Clear(_contexts, 0, _contexts.Length);
+            for (var i = 0; i < _contexts.Length; i++)
+            {
+                _contexts[i] = States[0];
+            }
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         public int Decode(int context)
         {
-            var cx = _contexts[context];
-            var state = cx & 0x7F;
-            var mps = cx >> 7;
-            var qe = Qe[state];
-            _a -= qe;
-
-            int bit;
-            if ((_c >> 16) < qe)
+            var state = _contexts[context];
+            var qe = (uint)(ushort)state;
+            var a = _a - qe;
+            var mps = (int)(state >> 31);
+            bool lps;
+            if ((_c >> 16) >= qe)
             {
-                if (_a < qe)
+                _c -= qe << 16;
+                if (a >= 0x8000)
                 {
-                    _a = qe;
-                    bit = mps;
-                    _contexts[context] = (byte)(Nmps[state] | (mps << 7));
-                }
-                else
-                {
-                    _a = qe;
-                    bit = 1 - mps;
-                    var nextMps = Switch[state] != 0 ? 1 - mps : mps;
-                    _contexts[context] = (byte)(Nlps[state] | (nextMps << 7));
+                    _a = a;
+                    return mps;
                 }
 
-                Renorm();
-                return bit;
-            }
-
-            _c -= qe << 16;
-            if ((_a & 0x8000) != 0)
-            {
-                return mps;
-            }
-
-            if (_a < qe)
-            {
-                bit = 1 - mps;
-                var nextMps = Switch[state] != 0 ? 1 - mps : mps;
-                _contexts[context] = (byte)(Nlps[state] | (nextMps << 7));
+                lps = a < qe;
             }
             else
             {
-                bit = mps;
-                _contexts[context] = (byte)(Nmps[state] | (mps << 7));
+                lps = a >= qe;
+                a = qe;
             }
 
-            Renorm();
-            return bit;
+            var next = lps ? (byte)(state >> 16) : (byte)(state >> 24);
+            _contexts[context] = States[next];
+            Renorm(a);
+            return lps ? mps ^ 1 : mps;
         }
 
-        private void Renorm()
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private void Renorm(uint a)
         {
-            while (_a < 0x8000)
+            var shift = a >= 0x4000 ? 1 : a >= 0x100 ? LeadingZeros[a >> 8] : 8 + LeadingZeros[a];
+            _a = a << shift;
+            while (shift > _ct)
             {
-                if (_ct == 0)
-                {
-                    ByteIn();
-                }
-
-                _a <<= 1;
-                _c <<= 1;
-                _ct--;
+                _c <<= _ct;
+                shift -= _ct;
+                ByteIn();
             }
+
+            _c <<= shift;
+            _ct -= shift;
         }
 
         private void ByteIn()
