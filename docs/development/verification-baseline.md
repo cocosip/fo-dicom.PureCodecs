@@ -8,6 +8,78 @@ in `artifacts`, rather than adding dated reports or experiment diaries.
 
 ## Current Status
 
+### DICOM Pixel Data and independent C++ comparison
+
+On Windows x64, the benchmark covered 113 syntax/frame cases from 22 of the
+24 frozen DICOM fixtures across all 11 non-RLE transfer syntaxes. It uses
+the radicom `compare` transport with one persistent C++ worker over a binary
+pipe per round. Both sides time direct calls into their frame codecs on the
+same preloaded bytes. Both timers exclude destination DICOM object creation,
+file I/O and transport. The C# frame APIs return a byte array. The C++ driver
+supplies a preallocated buffer. It statically links libjpeg-turbo 3.1.2, CharLS
+2.4.5, OpenJPEG 2.5.4, and OpenJPH 0.32.0. RLE and packed YBR_FULL_422
+are outside this matrix. The original `ref-jpeg422` codestream tests 4:2:2
+decoding.
+
+All 101 encoded Pixel Data frame pairs and 214 same-stream decoded pixel pairs
+matched byte for byte. The decoded pairs include both encoders' streams and
+the original compressed fixtures. Every generated lossless stream recovered
+the source pixel bytes. The encoder comparison uses raw codestream bytes
+before DICOM fragment alignment.
+
+JPEG 2000 Lossy still exceeds the source error limit of 58 at rate 16 for
+both encoders on `mono12-detail` (63), `mono14` (94),
+`mono16-unsigned` (312), and `mono8-tiny` (81).
+These four fixtures account for eight failed source quality checks and a
+nonzero validation exit status. The encoded and decoded bytes match on each
+of these cases.
+
+The [byte comparison JSONL](../../artifacts/codec-comparison/dec07-frame-qualified/frames.jsonl)
+records the comparison. The same output directory retains both outputs as
+`.pure` and `.native` files.
+
+The unified Windows x64 Release baseline used three rounds of 128 calls per
+side for each operation. Windows scheduled both workers without CPU affinity.
+Native SIMD dispatch was enabled, C++ went first in round 2, and .NET tiered
+compilation was disabled. All 945 timed output pairs matched byte for byte.
+These pairs were also compared directly from their saved binary
+files. The ratios below divide the C# median of round medians by the C++
+median of round medians. The maxima exclude the
+12 diagnostic operations on the four JPEG 2000 Lossy profiles above.
+
+| Transfer syntax | Maximum encode ratio | Maximum decode ratio | Above timing limit | Flagged for retest |
+| --- | ---: | ---: | ---: | ---: |
+| JPEG Baseline | 3.062 | 1.854 | 8 | 0 |
+| JPEG Extended | 3.030 | 1.998 | 6 | 0 |
+| JPEG Lossless Process 14 | 0.732 | 1.044 | 0 | 1 |
+| JPEG Lossless Process 14 SV1 | 0.947 | 0.938 | 0 | 0 |
+| JPEG-LS Lossless | 1.110 | 1.254 | 3 | 1 |
+| JPEG-LS Near-Lossless | 1.433 | 1.206 | 2 | 1 |
+| JPEG 2000 Lossless | 0.516 | 0.473 | 0 | 0 |
+| JPEG 2000 Lossy | 1.046 | 1.064 | 0 | 0 |
+| HTJ2K Lossless | 1.248 | 1.360 | 4 | 1 |
+| HTJ2K Lossless RPCL | 1.247 | 1.244 | 2 | 2 |
+| HTJ2K Lossy | 1.375 | 1.718 | 22 | 5 |
+
+The [timing summary](../../artifacts/codec-comparison/dec07-frame-baseline/summary.json)
+uses the screening thresholds of 1.10x for JPEG and 1.20x for the other
+compared families. It contains 245 within the screening limits, 47 above
+them, 11 flagged for retest, and 12 diagnostic rows. Follow-up measurements
+can check the same settings and reference executable against the
+[run metadata](../../artifacts/codec-comparison/dec07-frame-baseline/host.json).
+
+Build the independent reference as described in the
+[comparison procedure](codec-performance-validation.md#c-frame-comparison).
+From the repository root:
+
+```powershell
+dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
+$baseline = 'artifacts/codec-comparison/dec07-frame-baseline/host.json'
+.\benchmarks\Invoke-CodecComparison.ps1 -CompareTo $baseline -Output artifacts/codec-comparison/frame-next
+```
+
+### Earlier benchmark results
+
 The Windows x64 JPEG-LS frame comparison against the repository's C++ CharLS
 driver passed all 71 operations at the 1.20x limit. Each of the three rounds
 covered 25 cases with OS scheduling, tiered compilation disabled and 63 timed

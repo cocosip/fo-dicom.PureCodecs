@@ -1,12 +1,12 @@
 param(
-    [string[]]$Format = @('rle', 'jpeg_baseline', 'jpeg_process2_4', 'jpeg_lossless_14', 'jpeg_lossless_sv1',
-        'jpegls_lossless', 'jpegls_near_lossless', 'j2k_lossless', 'j2k_lossy',
-        'htj2k_lossless', 'htj2k_lossless_rpcl', 'htj2k_lossy'),
+    [string[]]$Format = @('all'),
     [string]$Case,
     [ValidateRange(0, 63)][int]$Cpu,
     [ValidateRange(3, 100)][int]$Rounds = 3,
-    [ValidateRange(10, 100000)][int]$Runs = 63,
+    [ValidateRange(10, 100000)][int]$Runs = 128,
     [Parameter(Mandatory)][string]$Output,
+    [string]$Reference = (Join-Path $PSScriptRoot '../artifacts/benchmarks-native/native-bench.exe'),
+    [string]$CompareTo,
     [switch]$ReferenceFirst,
     [switch]$FrameTiming
 )
@@ -26,24 +26,58 @@ function Assert-ComparisonFixtures($Directory, $Manifest) {
 }
 
 $ErrorActionPreference = 'Stop'
-if (-not $PSBoundParameters.ContainsKey('Rounds') -and @($Format -like 'jpeg_*').Count -gt 0) {
-    $Rounds = 7
-}
 $repo = Split-Path $PSScriptRoot -Parent
 $executable = Join-Path $PSScriptRoot 'fo-dicom.PureCodecs.Benchmarks/bin/Release/net10.0/fo-dicom.PureCodecs.Benchmarks.dll'
-$native = Join-Path $repo 'artifacts/benchmarks-native/native-bench.exe'
 if (-not (Test-Path -LiteralPath $executable)) { throw 'Build the benchmark project in Release first.' }
-if (-not (Test-Path -LiteralPath $native)) { throw 'Build benchmarks/reference/native-bench.exe first.' }
+if (-not (Test-Path -LiteralPath $Reference -PathType Leaf)) { throw 'Build benchmarks/reference/native-bench.exe first.' }
+$native = (Resolve-Path -LiteralPath $Reference).Path
 $manifest = Join-Path $PSScriptRoot 'fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/hashes.json'
 Assert-ComparisonFixtures (Join-Path (Split-Path $executable) 'ComparisonFixtures') $manifest
 $pinCpu = $PSBoundParameters.ContainsKey('Cpu')
 if (Test-Path -LiteralPath $Output) { throw "Choose a new output directory: $Output" }
+$settings = [ordered]@{
+    Boundary = 'In-memory PureCodecs and standalone C++ frame codecs'
+    TimingStatistic = 'Median of per-round medians'
+    Architecture = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
+    OsVersion = [Environment]::OSVersion.Version.ToString()
+    Processor = (Get-ItemProperty 'HKLM:/HARDWARE/DESCRIPTION/System/CentralProcessor/0' -Name ProcessorNameString).ProcessorNameString.Trim()
+    AvailableCpuMask = [System.Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity.ToInt64().ToString('X')
+    Cpu = if ($pinCpu) { $Cpu } else { $null }
+    PowerPlan = (powercfg /getactivescheme | Out-String).Trim()
+    DotnetRuntimes = @(dotnet --list-runtimes)
+    TieredCompilation = '0'
+    JpegSimd = 'default'
+    Rounds = $Rounds
+    RunsPerRound = $Runs
+    ReferenceFirst = $ReferenceFirst.IsPresent
+    Formats = $Format
+    Case = $Case
+    FixtureManifestSha256 = (Get-FileHash -LiteralPath $manifest).Hash
+    ReferenceSha256 = (Get-FileHash -LiteralPath $native).Hash
+}
+if ($CompareTo) {
+    $baseline = Get-Content -LiteralPath $CompareTo -Raw | ConvertFrom-Json
+    foreach ($setting in $settings.Keys) {
+        $expected = ConvertTo-Json -InputObject $baseline.Settings.$setting -Compress
+        $actual = ConvertTo-Json -InputObject $settings[$setting] -Compress
+        if ($actual -cne $expected) { throw "Benchmark setting differs from baseline: $setting" }
+    }
+}
 $root = [System.IO.Directory]::CreateDirectory($Output).FullName
 Copy-Item -LiteralPath $manifest -Destination (Join-Path $root 'fixtures.json')
-$previousTiering = $env:DOTNET_TieredCompilation
-$env:DOTNET_TieredCompilation = '0'
+$environment = [ordered]@{
+    DOTNET_TieredCompilation = '0'
+    COMPlus_TieredCompilation = $null
+    JSIMD_FORCENONE = $null
+    JSIMD_FORCESSE2 = $null
+    JSIMD_FORCEAVX2 = $null
+    JSIMD_NOHUFFENC = $null
+}
+$previousEnvironment = @{}
 $batches = @()
 $failures = @()
+$sourceQualityFailures = @()
+$sourceQualityCases = @{}
 
 function Get-Median($Values) {
     $sorted = @($Values | Sort-Object)
@@ -54,23 +88,19 @@ function Get-Median($Values) {
 
 Push-Location $repo
 try {
+    foreach ($name in $environment.Keys) {
+        $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name, $environment[$name])
+    }
     [pscustomobject]@{
-        Cpu = if ($pinCpu) { $Cpu } else { $null }; Rounds = $Rounds; MinimumRunsPerBatch = $Runs
-        Architecture = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
-        TieredCompilation = $env:DOTNET_TieredCompilation
-        PowerPlan = (powercfg /getactivescheme | Out-String).Trim()
+        Settings = $settings
         StartingRevision = (git rev-parse HEAD)
-        Boundary = 'PureCodecs frame API versus benchmarks/reference C++ frame API'
     } | ConvertTo-Json | Set-Content (Join-Path $root 'host.json')
-    foreach ($syntax in $Format) {
-        for ($round = 1; $round -le $Rounds; $round++) {
+    for ($round = 1; $round -le $Rounds; $round++) {
+        foreach ($syntax in $Format) {
             $directory = Join-Path $root "$syntax-$round"
-            if ($syntax -eq 'rle') {
-                Write-Warning 'Skipping rle: benchmarks/reference has no C/C++ RLE implementation.'
-                continue
-            }
-            $arguments = @($executable, '--compare-native', $native, '--format', $syntax,
-                '--runs', $Runs, '--output', $directory)
+            $arguments = @($executable, '--compare-native', $native, '--runs', $Runs, '--output', $directory)
+            if ($syntax -ne 'all') { $arguments += @('--format', $syntax) }
             if ($pinCpu) { $arguments += @('--cpu', $Cpu) }
             if ($Case) { $arguments += @('--case', $Case) }
             if (($round % 2 -eq 0) -xor $ReferenceFirst.IsPresent) { $arguments += '--reference-first' }
@@ -80,6 +110,7 @@ try {
             $report = Join-Path $directory 'frames.jsonl'
             if (-not (Test-Path $report)) { throw "Missing comparison report: $report" }
             $failureCountBeforeRound = $failures.Count
+            $qualityCountBeforeRound = $sourceQualityFailures.Count
             foreach ($row in (Get-Content $report | ConvertFrom-Json)) {
                 if ($row.Error) {
                     $failures += "${syntax}/${round}/$($row.Name): $($row.Error)"
@@ -95,14 +126,16 @@ try {
                     $failures += "${syntax}/${round}/$($row.Name)/$($row.Operation): encoded or decoded bytes differ"
                 }
                 if ($null -ne $row.SourceLimit -and $row.SourceMaximumError -gt $row.SourceLimit) {
-                    $failures += "${syntax}/${round}/$($row.Name)/$($row.Operation): source maximum error " +
+                    $sourceQualityCases["$($row.Format)/$($row.Name)"] = $true
+                    $sourceQualityFailures += "${syntax}/${round}/$($row.Name)/$($row.Operation): source maximum error " +
                         "$($row.SourceMaximumError) exceeds $($row.SourceLimit)"
                 }
                 if ($row.SourceLimit -eq 0 -and $row.SourceBytesEqual -eq $false) {
                     $failures += "${syntax}/${round}/$($row.Name)/$($row.Operation): lossless decode changed source bytes"
                 }
             }
-            if ($runExit -ne 0 -and $failures.Count -eq $failureCountBeforeRound) {
+            if ($runExit -ne 0 -and $failures.Count -eq $failureCountBeforeRound -and
+                $sourceQualityFailures.Count -eq $qualityCountBeforeRound) {
                 $failures += "${syntax}/${round}: comparison exited $runExit without a row-level failure"
             }
         }
@@ -110,20 +143,13 @@ try {
 
     $summary = foreach ($group in ($batches | Group-Object Format, Name, Operation)) {
         $row = $group.Group[0]
-        $means = @{}
         $medians = @{}
         foreach ($side in 'pure', 'reference') {
             $sideBatches = @($group.Group | Where-Object Worker -eq $side)
             if ($sideBatches.Count -ne $Rounds) { $failures += "Missing batches: $($group.Name)/$side" }
-            $operations = ($sideBatches | Measure-Object Runs -Sum).Sum
-            $means[$side] = ($sideBatches | ForEach-Object { $_.Milliseconds * $_.Runs } | Measure-Object -Sum).Sum / $operations
-            $roundMeans = @($sideBatches | Group-Object Round | ForEach-Object {
-                ($_.Group | Measure-Object Milliseconds -Average).Average
-            })
-            $medians[$side] = Get-Median $roundMeans
+            $medians[$side] = Get-Median $sideBatches.Milliseconds
         }
-        $weightedMean = $row.Operation -eq 'encode' -and $row.Format -notlike 'jpeg_*'
-        $ratio = if ($weightedMean) { $means.pure / $means.reference } else { $medians.pure / $medians.reference }
+        $ratio = $medians.pure / $medians.reference
         $limit = if ($row.Format -like 'jpeg_*') { 1.10 } else { 1.20 }
         $roundRatios = @($group.Group | Group-Object Round | ForEach-Object {
             $a = ($_.Group | Where-Object Worker -eq 'pure' | Measure-Object Milliseconds -Average).Average
@@ -131,33 +157,28 @@ try {
             $a / $b
         })
         $range = $roundRatios | Measure-Object -Minimum -Maximum
-        $pairRatios = @($group.Group | Group-Object Round | ForEach-Object {
-            $pure = @($_.Group | Where-Object Worker -eq 'pure')
-            $reference = @($_.Group | Where-Object Worker -eq 'reference')
-            for ($index = 0; $index -lt [Math]::Min($pure.Count, $reference.Count); $index++) {
-                $pure[$index].Milliseconds / $reference[$index].Milliseconds
-            }
-        })
-        $pairRange = $pairRatios | Measure-Object -Minimum -Maximum
-        $status = if ($ratio -gt $limit) { 'slow' }
-            elseif ($ratio -ge $limit * 0.97 -or ($pairRange.Minimum -le $limit -and $pairRange.Maximum -gt $limit)) { 'retest' }
+        $status = if ($sourceQualityCases.ContainsKey("$($row.Format)/$($row.Name)")) { 'diagnostic' }
+            elseif ($ratio -gt $limit) { 'slow' }
+            elseif ($ratio -ge $limit * 0.97 -or ($range.Minimum -le $limit -and $range.Maximum -gt $limit)) { 'retest' }
             else { 'ok' }
         [pscustomobject]@{
             Format = $row.Format; Name = $row.Name; Operation = $row.Operation
-            PureMeanMs = $means.pure; ReferenceMeanMs = $means.reference
             PureMedianMs = $medians.pure; ReferenceMedianMs = $medians.reference
             Ratio = $ratio; Limit = $limit; MinimumRoundRatio = $range.Minimum; MaximumRoundRatio = $range.Maximum
-            MinimumPairedBatchRatio = $pairRange.Minimum; MaximumPairedBatchRatio = $pairRange.Maximum
             Status = $status
         }
     }
     $summary | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $root 'summary.json')
     $failures | Set-Content (Join-Path $root 'failures.txt')
+    $sourceQualityFailures | Set-Content (Join-Path $root 'source-quality.txt')
     $summary | Format-Table Format, Name, Operation, Ratio, Status | Out-Host
     if ($failures.Count) { Write-Warning "$($failures.Count) validation failures; inspect failures.txt. Stage remains open." }
+    if ($sourceQualityFailures.Count) { Write-Warning "$($sourceQualityFailures.Count) source quality checks failed. See source-quality.txt." }
     if ($failures.Count -or @($summary | Where-Object Status -ne 'ok').Count) { exit 1 }
 }
 finally {
-    $env:DOTNET_TieredCompilation = $previousTiering
+    foreach ($name in $previousEnvironment.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name])
+    }
     Pop-Location
 }

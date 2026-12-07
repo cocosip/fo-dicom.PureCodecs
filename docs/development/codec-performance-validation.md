@@ -5,49 +5,6 @@ as a DICOM codec replacement for `fo-dicom.Codecs`. The
 [verification baseline](verification-baseline.md) records the repository's
 existing results and regression commands.
 
-## JPEG-LS Pixel Data comparison
-
-Build the C++ frame driver in this repository using an x64 Visual Studio
-Developer PowerShell. It uses the upstream MIT-licensed radicom benchmark
-source, the native codec headers and a matching Dicom.Native DLL and import
-library. Once built, the benchmark runs from this checkout.
-
-```powershell
-.\benchmarks\reference\build.ps1 -FoCodecs $foCodecsSource -NativeDll $nativeDll
-dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
-$env:DOTNET_TieredCompilation = '0'
-dotnet benchmarks/fo-dicom.PureCodecs.Benchmarks/bin/Release/net10.0/fo-dicom.PureCodecs.Benchmarks.dll --compare-jpegls-native artifacts/benchmarks-native/native-bench.exe --runs 63 --output artifacts/codec-comparison/jls-native-new
-```
-
-The C++ driver calls the CharLS C API. The C# worker calls the PureCodecs frame
-codec on the identical input bytes. Both sides prepare the pixel layout
-before starting the timer. JPEG-LS frame headers and entropy coding are
-inside the timed call. The settings are NEAR=0 or 3, with line
-interleave for color. Packed YBR_FULL_422 is converted to interleaved RGB once
-for both encoders. Compare the two complete codestreams and decode each with
-both implementations. The two precompressed fixtures also go through both
-decoders. Each JSONL row records the byte counts, hashes and first differing
-offset, plus the in-process median time in milliseconds. Repeat into fresh
-three times in total, using fresh directories and `--reference-first` on
-the second round. For each fixture, syntax and operation divide the median
-C# time across rounds by the median C++ time across rounds. Each of the 71
-ratios must be at most 1.20. Use `--verify-only` for a byte check.
-
-## JPEG 2000 and HTJ2K Pixel Data comparison
-
-The same native driver supports OpenJPEG and OpenJPH. Run all five syntaxes
-with the Release build and tiered compilation setting above.
-
-```powershell
-dotnet benchmarks/fo-dicom.PureCodecs.Benchmarks/bin/Release/net10.0/fo-dicom.PureCodecs.Benchmarks.dll --compare-jpeg2000-native artifacts/benchmarks-native/native-bench.exe --runs 7 --reference-first --output artifacts/codec-comparison/wavelet-new
-```
-
-Classic lossy uses one irreversible layer at rate 16. HTJ2K uses the native
-driver's default quantization. The encoded-byte comparison includes COM and
-all bytes following EOC. Each decode row compares the pixels from the two
-decoders on the same input bytes. A nonzero exit status indicates failed
-checks. Timing ratios are evaluated separately from the process exit status.
-
 ## C++ frame comparison
 
 Run the standalone benchmark project manually when investigating throughput
@@ -56,48 +13,71 @@ and interoperability checks in the [verification baseline](verification-baseline
 
 The comparison adapts the `radicom-codecs` benchmark workflow and its
 [24-fixture corpus](../../benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/README.md).
-It compares only two frame APIs. PureCodecs supplies the C# implementation
-and `benchmarks/reference/native.cpp` supplies the C++ implementation. The
-reference executable uses the C libraries selected by that source. No
-`fo-dicom.Codecs` C# codec wrapper participates in this benchmark.
+Each round loads the DICOM corpus and starts one persistent C++ worker.
+The C# benchmark calls the PureCodecs frame encoders and decoders directly.
+The C++ worker receives the same frame bytes and equivalent parameters over a
+binary pipe and calls libjpeg-turbo, CharLS, OpenJPEG, and OpenJPH directly.
+The four libraries are linked statically. The comparison excludes RLE.
 
-For every native input, the runner compares the two encoded frame payloads. It
-then decodes the PureCodecs stream with both implementations and decodes the
-C++ stream with both implementations. Each pair must produce identical pixel
-bytes. Existing compressed fixtures are decoded by both implementations from
-the same original frame. Process startup, file I/O and byte comparison are
-outside the timed interval.
+Build from the root in an x64 Visual Studio Developer PowerShell with
+CMake, Ninja, and NASM on PATH. Point these four variables to separate upstream
+source trees for libjpeg-turbo 3.1.2, CharLS 2.4.5, OpenJPEG 2.5.4, and
+OpenJPH 0.32.0.
+
+```powershell
+.\benchmarks\reference\build.ps1 -LibJpegTurbo $jpegSource -CharLS $charlsSource -OpenJPEG $openJpegSource -OpenJPH $openJphSource
+```
+
+Both encoders start from the same extracted raw frame. Both decoders read one
+identical codestream per comparison, taken from either encoder or an existing
+compressed DICOM fixture. Each timer covers one in-memory frame codec call,
+including any conversion and allocation that the implementation requires
+inside that call. The C# frame API returns a byte array. The C++ driver supplies
+a reusable output buffer prepared before timing and includes any library
+workspace allocation done during the call. Process startup, DICOM parsing,
+frame extraction, destination dataset creation, fragment encapsulation,
+pipe transfer, byte comparison, and one warm-up call are outside both timers.
 
 The standalone project also provides `--extract` to rebuild the manifest's
 selected fixtures and `--frame` to export one frame and its pixel layout.
 See the [fixture commands](../../benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/README.md#rebuild-the-selected-fixtures).
 
-Run from the repository root on Windows. Build Release once, then filter by
-format and optionally by sample stem. The current stage order still applies
-to formal acceptance. Quick triage may target any syntax.
+Run the baseline from the repository root on Windows after building both
+workers in Release. Use the same reference executable for subsequent runs.
 
 ```powershell
 dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
-dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare-native artifacts/benchmarks-native/native-bench.exe --frame-timing --format jpeg_process2_4 --case mono12-smooth
-dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare-native artifacts/benchmarks-native/native-bench.exe --format jpeg_process2_4 --case mono12-smooth --runs 15
-dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare-native artifacts/benchmarks-native/native-bench.exe --format jpeg_process2_4 --case mono12-smooth --verify-only
+dotnet run -c Release --no-build --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare-native artifacts/benchmarks-native/native-bench.exe --verify-only --output artifacts/codec-comparison/frame-verify
+.\benchmarks\Invoke-CodecComparison.ps1 -Output artifacts/codec-comparison/frame-timing
 ```
 
-Omit `--format` to cover all twelve syntaxes in the same process run.
-Classic JPEG selects every eligible frame by pixel layout. The inputs have
-right-aligned stored bits and use one sample per pixel or interleaved RGB.
-Baseline and Extended also exercise packed YBR_FULL_422, matching the
-radicom `run` command. Its separate native `compare` adapter skips packed
-color input. Sequential JPEG uses 8-bit
+The baseline uses normal native SIMD dispatch and Windows scheduling for both
+workers, with no CPU affinity. All eleven syntaxes run in the same order in
+each of three rounds, with 128 measured calls per side per operation. C++ goes
+first in round two. The runner disables .NET tiered compilation and checks
+the frozen fixture hashes. `-CompareTo` checks the recorded settings and
+reference SHA-256 before starting a follow-up measurement. Compare rows with
+the same format, fixture, and operation in each run's `summary.json`. Divide
+the C# median of per-round medians by the C++ median of per-round medians
+for every operation and syntax. Use
+`-Reference` for a retained standalone executable at a different path.
+Use `-Format`, `-Case`, or other overrides for diagnostics and keep their
+results with that run's settings.
+
+The native adapter requires right-aligned stored bits and accepts uncompressed
+monochrome, supported palette indices, or interleaved RGB. It skips the packed
+YBR_FULL_422 input, as does radicom `compare`. The existing `ref-jpeg422`
+codestream still exercises 4:2:2 decoding. Sequential JPEG uses 8-bit
 inputs, and Extended also accepts 12-bit monochrome in 16-bit storage.
 Lossless JPEG selects 8-, 12- and 16-bit precision. Each matching compressed
 fixture is decoded in its original transfer syntax. Process 14 encodes with
-predictor 2, SV1 with predictor 1. Raw multi-frame files are split into
+predictor 2, SV1 with predictor 1. JPEG-LS uses NEAR=0 or 3 and sample
+interleave for RGB. Classic lossy JPEG 2000 uses one irreversible layer at
+rate 16. All three HTJ2K profiles use RPCL progression. Raw multi-frame files are split into
 single-frame inputs with zero-based frame indices in the row names.
 All families select the full applicable corpus by default. Lossy comparisons
 exclude palette indices. For Baseline and Extended, regression tests check that
 both public encoders reject PALETTE COLOR and produce zero frames.
-RLE excludes packed YBR_FULL_422.
 Use `--case` to select one fixture. `--runs` sets
 the initial operation count per batch (default three). The operating system schedules
 the workers by default. Use `--cpu` to pin a diagnostic run to a logical CPU.
@@ -106,27 +86,26 @@ default is a unique directory under `artifacts/codec-comparison/`.
 
 Original native fixtures exercise both encoders and both decoders on each
 encoder's output. Compressed fixtures exercise both decoders on the same
-original frame. Reports retain input and output frame lengths and SHA-256, the
-first differing byte, and ordered timing batches. The report records the frame
-layout and input DICOM hash. JPEG 2000 and HTJ2K also report structural EOC and
-trailing bytes when the frame parser is applicable.
+original frame. The output directory retains the input and both implementations'
+output bytes. JSONL records output lengths, SHA-256 hashes, first differing
+byte, and median operation times. The runner compares new codestreams as
+returned by the frame APIs, before adding any DICOM fragment alignment byte.
 Byte equality is required between encoders on matched inputs/settings and
 between decoders on the identical original stream. Any difference fails
 qualification under the [encoded output rules](#encoded-output-checks).
 
 - `ok` means the short paired series is below the screening limit. `slow`
   flags a candidate for profiling. `retest` flags cases near the limit or
-  with paired batches on both sides of it. These timing statuses are leads
+  with paired batches on both sides of it. `diagnostic` retains the timings of
+  profiles with a source quality failure. The runner records these checks in
+  `source-quality.txt` and byte comparison and execution failures in
+  `failures.txt`. These timing statuses are leads
   for focused work. Use the [performance acceptance procedure](#performance-acceptance)
   to sign off a specific stage.
-- A failed public call, different encoded/decoded bytes, mismatched layout or
-  pixels, or invalid generated
-  codestream fails that validation row. Timing requires the corresponding
-  correctness checks to pass. Both workers attempt each paired qualification
-  call, even when the first fails; both errors are retained. A failed decode
-  pair does not prevent checking the other encoder's original stream. Later cases
-  continue in isolated workers.
-  `--verify-only` runs the same checks with no performance measurements.
+- An execution error or different encoded or decoded bytes fails validation.
+  `--verify-only` runs the same checks without reporting timing. Its process
+  status also includes source quality checks. Read the byte mismatch count
+  for the C# versus C++ parity result.
 
 ## Execution Workflow
 
@@ -154,39 +133,16 @@ Build the standalone benchmark once, then run independent process rounds:
 
 ```powershell
 dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
-.\benchmarks\Invoke-CodecComparison.ps1 -Format jpeg_baseline,jpeg_process2_4,jpeg_lossless_14,jpeg_lossless_sv1 -FrameTiming -Rounds 7 -Runs 63 -Output artifacts/codec-comparison/jpeg-paired
+.\benchmarks\Invoke-CodecComparison.ps1 -Output artifacts/codec-comparison/baseline
+.\benchmarks\Invoke-CodecComparison.ps1 -Output artifacts/codec-comparison/after -CompareTo artifacts/codec-comparison/baseline/host.json
 ```
 
 The script checks the frozen fixture hashes, disables tiered compilation,
-reverses starting order between rounds and retains the
-ordered timing batches. Classic JPEG compares the two workers' median round
-times for both encode and decode. Other families use operation-weighted encode
-means and median round times for decode. The batches record allocation,
-GC and process peak working set. Validation failures,
-missing rounds and required retests prevent a successful exit.
-
-For all twelve syntaxes, `-FrameTiming` times public `IDicomCodec` calls after
-complete DICOM qualification. Each batch checks direct-codec warm output
-against its worker's transcoder output. Destination wrappers are prepared
-outside timing; codec allocation, copies, packing and color conversion remain
-inside. The standalone equivalent is `--frame-timing`. All twelve syntaxes
-default to this boundary and provide one frame per call. Use `--transcoder-timing`
-to measure the full transcoder on the single-frame DICOM inputs.
-Native-reference frame timing includes the
-official C# wrapper and its transition into the C/C++ implementation.
-
-Both workers use the Windows high-resolution performance counter through
-`Stopwatch.GetTimestamp()`. Each accepted series contains two pairs in reverse
-order with equal operation counts across all four batches. If a batch takes
-less than 100 ms of timed work, the runner retains the attempt in
-`calibration.jsonl`, increases the count for both workers and repeats.
-The 100,000-operation ceiling produces an error if the duration is still too
-short. Frame timing prepares at most 64 fresh destinations at a time and
-sums the timed blocks. Each row of `batches.jsonl` gives the unrounded
-counter delta, frequency and actual run count. Recompute milliseconds per
-operation as `1000 * ElapsedTicks / FrequencyHz / Runs`. Calibration rows
-are excluded from the ratios. Independent process rounds and retests still
-apply to scheduling, GC and frequency variability.
+reverses starting order between rounds, and retains the per-process medians.
+The C++ driver reuses its destination allocation. The C# frame methods
+allocate their returned arrays inside the timed call. Use the script's
+ratios for screening and refer to the performance acceptance procedure
+for qualification.
 
 ## Order of Work
 
@@ -210,13 +166,12 @@ layouts, parameters, and transfer syntaxes.
 - Compare the PureCodecs C# frame API against the C++ frame API implemented by
   `benchmarks/reference/native.cpp`. The C++ driver runs in its own process,
   while the PureCodecs frame codec runs in the benchmark process.
-- The benchmark does not reference or call `fo-dicom.Codecs`. Its DICOM APIs
-  are used only to read committed fixtures and obtain the native frame layout.
-  RLE has no C++ implementation in this driver and is tested as a separate
-  managed round trip.
+- The frame benchmark uses fo-dicom core to read committed fixtures and obtain
+  the native frame layout. The project and native executable have no
+  `fo-dicom.Codecs` dependency.
 - The [existing BenchmarkDotNet project](../../benchmarks/fo-dicom.PureCodecs.Benchmarks/CodecBenchmarks.cs)
   measures the managed implementation. The validation defined here requires
-  paired measurements and covers all twelve syntaxes, including HTJ2K.
+  paired measurements for the eleven comparison syntaxes, including HTJ2K.
 
 ## Corpus and Codec Settings
 
@@ -381,15 +336,14 @@ observable behavior on each original case.
 ## Performance Acceptance
 
 `ratio = PureCodecs wall time per operation / reference wall time per operation`.
-RLE must match or beat the official managed implementation. Classic JPEG has
-a maximum ratio of `1.10`. The remaining families have a maximum of `1.20` at the
+Classic JPEG has a maximum ratio of `1.10`. The remaining compared families
+have a maximum of `1.20` at the
 frame boundary. Apply each limit separately to every required encode and
 decode case. Complete
 the public DICOM correctness and interoperability checks for each family.
 
 | Family | Reference | Maximum encode ratio | Maximum decode ratio |
 | --- | --- | ---: | ---: |
-| RLE | PureCodecs round-trip only | n/a | n/a |
 | JPEG | libjpeg-turbo and the bundled IJG precision variants | 1.10 | 1.10 |
 | JPEG-LS | CharLS | 1.20 | 1.20 |
 | Classic JPEG 2000 | OpenJPEG | 1.20 | 1.20 |

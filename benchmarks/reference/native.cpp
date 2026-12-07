@@ -16,37 +16,11 @@
 #include "openjpeg.h"
 #include "turbojpeg.h"
 #include "charls/charls.h"
-#include "interface/ojph_interface.h"
-
-extern "C" {
-tjhandle Tj3Init(int);
-size_t Tj3JpegBufferSize(int, int, int);
-int EncodeFrame(tjhandle, const void*, int, int, TJPF, int, int, int, int, int,
-                unsigned char*, size_t*, TJCS*);
-int Tj3DecompressHeader3(tjhandle, const unsigned char*, size_t, int*, int*, int*, TJPF*);
-int DecodeFrame(tjhandle, int, const unsigned char*, size_t, void*, int, TJCS*);
-void Tj3Destroy(tjhandle);
-
-void* Charls_jpegls_encoder_create();
-void Charls_jpegls_encoder_destroy(const charls_jpegls_encoder*);
-int Charls_jpegls_encoder_set_frame_info(charls_jpegls_encoder*, charls_frame_info*);
-int Charls_jpegls_encoder_set_near_lossless(charls_jpegls_encoder*, int32_t);
-int Charls_jpegls_encoder_set_interleave_mode(charls_jpegls_encoder*, charls_interleave_mode);
-int Charls_jpegls_encoder_set_destination_buffer(charls_jpegls_encoder*, void*, size_t);
-int Charls_jpegls_encoder_encode_from_buffer(charls_jpegls_encoder*, const void*, size_t, uint32_t);
-int Charls_jpegls_encoder_get_bytes_written(const charls_jpegls_encoder*, size_t*);
-void* Charls_jpegls_decoder_create();
-void Charls_jpegls_decoder_destroy(const charls_jpegls_decoder*);
-int Charls_jpegls_decoder_set_source_buffer(charls_jpegls_decoder*, const void*, size_t);
-int Charls_jpegls_decoder_read_header(charls_jpegls_decoder*);
-int Charls_jpegls_decoder_get_destination_size(const charls_jpegls_decoder*, uint32_t, size_t*);
-int Charls_jpegls_decoder_decode_to_buffer(charls_jpegls_decoder*, void*, size_t, uint32_t);
-
-EncodeStatus InvokeHTJ2KEncodeFrame(Htj2k_outdata*, const unsigned char*, size_t,
-    const Frameinfo*, int, size_t, unsigned, unsigned, unsigned);
-void InvokeHTJ2KDecodeFrame(Decoded_outdata*, const unsigned char*, size_t,
-    size_t, unsigned, unsigned, int, unsigned);
-}
+#include "ojph_arch.h"
+#include "ojph_codestream.h"
+#include "ojph_file.h"
+#include "ojph_mem.h"
+#include "ojph_params.h"
 
 struct Frame {
     uint32_t width, height, stored, storage, samples, is_signed, rgb;
@@ -169,53 +143,141 @@ static size_t openjpeg(const Frame& f, unsigned syntax, bool encode,
 
 static size_t jpeg(const Frame& f, unsigned syntax, bool encode,
                    const uint8_t* input, size_t input_size, uint8_t* output, size_t capacity) {
-    auto handle = std::unique_ptr<void, decltype(&Tj3Destroy)>(
-        Tj3Init(encode ? TJINIT_COMPRESS : TJINIT_DECOMPRESS), Tj3Destroy);
+    auto handle = std::unique_ptr<void, decltype(&tj3Destroy)>(
+        tj3Init(encode ? TJINIT_COMPRESS : TJINIT_DECOMPRESS), tj3Destroy);
     if (!handle) return 0;
-    auto format = f.samples == 1 ? TJPF_GRAY : TJPF_RGB;
-    TJCS color{};
+    const auto format = f.samples == 1 ? TJPF_GRAY : TJPF_RGB;
     if (encode) {
-        const auto subsampling = f.samples == 1 ? TJSAMP_GRAY : syntax >= 57 ? TJSAMP_444 : TJSAMP_422;
-        if (capacity < Tj3JpegBufferSize(f.width, f.height, subsampling)) return 0;
+        const bool lossless = syntax >= 57;
+        const auto subsampling = f.samples == 1 ? TJSAMP_GRAY : lossless ? TJSAMP_444 : TJSAMP_422;
+        const auto precision = f.stored <= 8 ? 8 : f.stored <= 12 ? 12 : 16;
+        if (capacity < tj3JPEGBufSize(f.width, f.height, subsampling)
+            || tj3Set(handle.get(), TJPARAM_NOREALLOC, 1)
+            || tj3Set(handle.get(), TJPARAM_QUALITY, 90)
+            || tj3Set(handle.get(), TJPARAM_SUBSAMP, subsampling)
+            || tj3Set(handle.get(), TJPARAM_PRECISION, precision)
+            || tj3Set(handle.get(), TJPARAM_COLORSPACE, f.samples == 1 ? TJCS_GRAY : lossless ? TJCS_RGB : TJCS_YCbCr)
+            || tj3Set(handle.get(), TJPARAM_LOSSLESS, lossless)
+            || (lossless && tj3Set(handle.get(), TJPARAM_LOSSLESSPSV, syntax == 57 ? 2 : 1))) return 0;
         size_t length = capacity;
-        if (EncodeFrame(handle.get(), input, f.width, f.height, format, f.stored,
-            syntax == 50 ? 0 : syntax == 51 ? 1 : 4, 90, subsampling,
-            syntax == 57 ? 2 : 1, output, &length, &color) != 0) return 0;
-        return length <= capacity ? length : 0;
+        auto* destination = output;
+        const auto result = precision == 8
+            ? tj3Compress8(handle.get(), input, f.width, 0, f.height, format, &destination, &length)
+            : precision == 12
+            ? tj3Compress12(handle.get(), reinterpret_cast<const short*>(input), f.width, 0, f.height, format, &destination, &length)
+            : tj3Compress16(handle.get(), reinterpret_cast<const unsigned short*>(input), f.width, 0, f.height, format, &destination, &length);
+        return result == 0 && length <= capacity ? length : 0;
     }
-    int width = 0, height = 0, precision = 0;
-    if (Tj3DecompressHeader3(handle.get(), input, input_size, &precision, &width, &height, &format)
-        || width != int(f.width) || height != int(f.height)
-        || (format == TJPF_GRAY ? 1u : 3u) != f.samples
-        || unsigned((precision + 7) / 8) != f.storage) return 0;
+    if (tj3DecompressHeader(handle.get(), input, input_size)
+        || tj3Get(handle.get(), TJPARAM_JPEGWIDTH) != int(f.width)
+        || tj3Get(handle.get(), TJPARAM_JPEGHEIGHT) != int(f.height)
+        || (tj3Get(handle.get(), TJPARAM_SUBSAMP) == TJSAMP_GRAY ? 1u : 3u) != f.samples) return 0;
+    const auto precision = tj3Get(handle.get(), TJPARAM_PRECISION);
     const auto bytes = size_t(f.width) * f.height * f.storage * f.samples;
-    if (capacity < bytes || DecodeFrame(handle.get(), precision, input, input_size,
-        output, f.samples == 1 ? TJPF_GRAY : TJPF_RGB, &color)) return 0;
-    return bytes;
+    if (capacity < bytes || unsigned((precision + 7) / 8) != f.storage) return 0;
+    const auto result = precision <= 8
+        ? tj3Decompress8(handle.get(), input, input_size, output, 0, format)
+        : precision <= 12
+        ? tj3Decompress12(handle.get(), input, input_size, reinterpret_cast<short*>(output), 0, format)
+        : tj3Decompress16(handle.get(), input, input_size, reinterpret_cast<unsigned short*>(output), 0, format);
+    return result == 0 ? bytes : 0;
 }
 
 static size_t jpeg_ls(const Frame& f, unsigned syntax, bool encode, const uint8_t* input,
                      size_t input_size, uint8_t* output, size_t capacity) {
     size_t bytes = 0;
     if (encode) {
-        auto handle = std::unique_ptr<charls_jpegls_encoder, decltype(&Charls_jpegls_encoder_destroy)>(
-            static_cast<charls_jpegls_encoder*>(Charls_jpegls_encoder_create()), Charls_jpegls_encoder_destroy);
+        auto handle = std::unique_ptr<charls_jpegls_encoder, decltype(&charls_jpegls_encoder_destroy)>(
+            charls_jpegls_encoder_create(), charls_jpegls_encoder_destroy);
         charls_frame_info frame{f.width, f.height, int32_t(f.stored), int32_t(f.samples)};
-        if (!handle || Charls_jpegls_encoder_set_frame_info(handle.get(), &frame)
-            || Charls_jpegls_encoder_set_near_lossless(handle.get(), syntax == 81 ? 3 : 0)
-            || Charls_jpegls_encoder_set_interleave_mode(handle.get(), static_cast<charls_interleave_mode>(f.samples == 1 ? 0 : 1))
-            || Charls_jpegls_encoder_set_destination_buffer(handle.get(), output, capacity)
-            || Charls_jpegls_encoder_encode_from_buffer(handle.get(), input, input_size, 0)
-            || Charls_jpegls_encoder_get_bytes_written(handle.get(), &bytes)) return 0;
+        if (!handle || charls_jpegls_encoder_set_frame_info(handle.get(), &frame) != charls_jpegls_errc::success
+            || charls_jpegls_encoder_set_near_lossless(handle.get(), syntax == 81 ? 3 : 0) != charls_jpegls_errc::success
+            || charls_jpegls_encoder_set_interleave_mode(handle.get(), f.samples == 1 ? charls::interleave_mode::none : charls::interleave_mode::sample) != charls_jpegls_errc::success
+            || charls_jpegls_encoder_set_destination_buffer(handle.get(), output, capacity) != charls_jpegls_errc::success
+            || charls_jpegls_encoder_encode_from_buffer(handle.get(), input, input_size, 0) != charls_jpegls_errc::success
+            || charls_jpegls_encoder_get_bytes_written(handle.get(), &bytes) != charls_jpegls_errc::success) return 0;
     } else {
-        auto handle = std::unique_ptr<charls_jpegls_decoder, decltype(&Charls_jpegls_decoder_destroy)>(
-            static_cast<charls_jpegls_decoder*>(Charls_jpegls_decoder_create()), Charls_jpegls_decoder_destroy);
-        if (!handle || Charls_jpegls_decoder_set_source_buffer(handle.get(), input, input_size)
-            || Charls_jpegls_decoder_read_header(handle.get())
-            || Charls_jpegls_decoder_get_destination_size(handle.get(), 0, &bytes)
+        auto handle = std::unique_ptr<charls_jpegls_decoder, decltype(&charls_jpegls_decoder_destroy)>(
+            charls_jpegls_decoder_create(), charls_jpegls_decoder_destroy);
+        if (!handle || charls_jpegls_decoder_set_source_buffer(handle.get(), input, input_size) != charls_jpegls_errc::success
+            || charls_jpegls_decoder_read_header(handle.get()) != charls_jpegls_errc::success
+            || charls_jpegls_decoder_get_destination_size(handle.get(), 0, &bytes) != charls_jpegls_errc::success
             || bytes > capacity
-            || Charls_jpegls_decoder_decode_to_buffer(handle.get(), output, capacity, 0)) return 0;
+            || charls_jpegls_decoder_decode_to_buffer(handle.get(), output, capacity, 0) != charls_jpegls_errc::success) return 0;
     }
+    return bytes;
+}
+
+static size_t openjph(const Frame& f, unsigned syntax, bool encode,
+                      const uint8_t* input, size_t input_size, uint8_t* output, size_t capacity) {
+    ojph::codestream codec;
+    size_t rows[3]{};
+    if (encode) {
+        ojph::mem_outfile stream;
+        stream.open();
+        auto siz = codec.access_siz();
+        siz.set_image_extent(ojph::point(f.width, f.height));
+        siz.set_num_components(f.samples);
+        for (unsigned c = 0; c < f.samples; ++c) {
+            siz.set_component(c, ojph::point(1, 1), f.stored, f.is_signed != 0);
+        }
+        auto cod = codec.access_cod();
+        cod.set_num_decomposition(5);
+        cod.set_block_dims(64, 64);
+        cod.set_progression_order("RPCL");
+        cod.set_color_transform(f.rgb != 0);
+        cod.set_reversible(syntax != 203);
+        if (syntax == 203) codec.access_qcd().set_irrev_quant(-1.0f);
+        codec.set_tilepart_divisions(true, false);
+        codec.request_tlm_marker(true);
+        codec.set_planar(!f.rgb);
+        codec.write_headers(&stream);
+        ojph::ui32 component;
+        auto* line = codec.exchange(nullptr, component);
+        for (size_t i = 0; i < size_t(f.height) * f.samples; ++i) {
+            const auto y = rows[component]++;
+            for (size_t x = 0; x < f.width; ++x) {
+                const auto* src = input + ((y * f.width + x) * f.samples + component) * f.storage;
+                const unsigned bits = f.storage == 1 ? src[0] : src[0] | (unsigned(src[1]) << 8);
+                const unsigned sign = f.is_signed ? 1u << (f.stored - 1) : 0;
+                line->i32[x] = int((bits & ((1u << f.stored) - 1)) ^ sign) - int(sign);
+            }
+            line = codec.exchange(line, component);
+        }
+        codec.flush();
+        const auto length = stream.get_used_size();
+        if (length <= capacity) std::memcpy(output, stream.get_data(), length);
+        codec.close();
+        return length <= capacity ? length : 0;
+    }
+
+    ojph::mem_infile stream;
+    stream.open(input, input_size);
+    codec.read_headers(&stream);
+    auto siz = codec.access_siz();
+    const auto bytes = size_t(f.width) * f.height * f.samples * f.storage;
+    if (bytes > capacity || siz.get_num_components() != f.samples) return 0;
+    for (unsigned c = 0; c < f.samples; ++c) {
+        if (siz.get_recon_width(c) != f.width || siz.get_recon_height(c) != f.height
+            || siz.get_bit_depth(c) > f.storage * 8) return 0;
+    }
+    codec.set_planar(!codec.access_cod().is_using_color_transform());
+    codec.create();
+    for (size_t i = 0; i < size_t(f.height) * f.samples; ++i) {
+        ojph::ui32 component;
+        const auto* line = codec.pull(component);
+        const auto y = rows[component]++;
+        const unsigned precision = siz.get_bit_depth(component);
+        const int sign = siz.is_signed(component) ? 1 << (precision - 1) : 0;
+        const int maximum = (1 << precision) - 1 - sign;
+        for (size_t x = 0; x < f.width; ++x) {
+            auto* dst = output + ((y * f.width + x) * f.samples + component) * f.storage;
+            const auto value = uint16_t(std::clamp(line->i32[x], -sign, maximum));
+            dst[0] = uint8_t(value);
+            if (f.storage == 2) dst[1] = uint8_t(value >> 8);
+        }
+    }
+    codec.close();
     return bytes;
 }
 
@@ -233,25 +295,7 @@ static size_t benchmark_frame(
     case 90: case 91:
         return openjpeg(*frame, syntax, encode != 0, input, input_size, output, capacity);
     case 201: case 202: case 203:
-        if (encode) {
-            Frameinfo info{};
-            info.width = uint16_t(frame->width);
-            info.height = uint16_t(frame->height);
-            info.bitsPerSample = uint8_t(frame->stored);
-            info.componentCount = uint8_t(frame->samples);
-            info.isSigned = frame->is_signed != 0;
-            info.isUsingColorTransform = frame->rgb != 0;
-            info.isReversible = syntax != 203;
-            Htj2k_outdata encoded{output, 0};
-            const auto result = InvokeHTJ2KEncodeFrame(&encoded, input, input_size, &info,
-                syntax == 202 ? 2 : 0, capacity, frame->storage, 0, 0);
-            return result == Success ? encoded.size_outbuffer : 0;
-        } else {
-            Decoded_outdata decoded{output, 0};
-            InvokeHTJ2KDecodeFrame(&decoded, input, input_size, capacity, frame->storage,
-                frame->stored, int(frame->is_signed), frame->samples);
-            return decoded.size_outbuffer;
-        }
+        return openjph(*frame, syntax, encode != 0, input, input_size, output, capacity);
     default:
         return 0;
     }
@@ -278,9 +322,6 @@ static Measurement measure(const Frame& frame, unsigned syntax, bool encode, uns
     };
     const auto length = operation();
     if (!length || length > output.size()) throw std::runtime_error("native codec failed");
-    for (unsigned i = 1; i < 5; ++i) {
-        if (operation() != length) throw std::runtime_error("native codec returned a different length during warm-up");
-    }
     std::vector<double> timings;
     timings.reserve(runs);
     for (unsigned i = 0; i < runs; ++i) {

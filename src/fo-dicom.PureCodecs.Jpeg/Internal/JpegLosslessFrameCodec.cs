@@ -59,15 +59,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 writer.WriteSegment(JpegMarker.SOS, CreateStartOfScanPayload(pixelData, selectionValue, pointTransform));
                 writer.WriteRaw(scan);
                 writer.WriteStandalone(JpegMarker.EOI);
-                var frame = writer.ToArray();
-                if ((frame.Length & 1) == 0)
-                {
-                    return frame;
-                }
-
-                var paddedFrame = new byte[frame.Length + 1];
-                Buffer.BlockCopy(frame, 0, paddedFrame, 0, frame.Length);
-                return paddedFrame;
+                return writer.ToArray();
             }
             finally
             {

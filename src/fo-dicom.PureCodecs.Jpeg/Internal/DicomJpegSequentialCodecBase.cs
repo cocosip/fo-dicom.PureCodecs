@@ -59,7 +59,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                             jpegParameters.Quality,
                             useYbrFull422: false,
                             smoothingFactor: jpegParameters.SmoothingFactor);
-                        newPixelData.AddFrame(CodecOutputBuffer.Create(encoded12Bit, oldPixelData.NumberOfFrames));
+                        newPixelData.AddFrame(CodecOutputBuffer.CreateEvenLength(encoded12Bit, oldPixelData.NumberOfFrames));
                         continue;
                     }
 
@@ -81,7 +81,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                         useYbrFull422: oldPixelData.SamplesPerPixel == 3
                             && jpegParameters.SampleFactor == DicomJpegSampleFactor.SF422,
                         smoothingFactor: jpegParameters.SmoothingFactor);
-                    newPixelData.AddFrame(CodecOutputBuffer.Create(encoded, oldPixelData.NumberOfFrames));
+                    newPixelData.AddFrame(CodecOutputBuffer.CreateEvenLength(encoded, oldPixelData.NumberOfFrames));
                 }
                 catch (Exception exception)
                 {

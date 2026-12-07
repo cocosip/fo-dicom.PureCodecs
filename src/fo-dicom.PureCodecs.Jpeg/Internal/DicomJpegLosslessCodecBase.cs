@@ -44,7 +44,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                         NormalizeFrameForEncode(oldPixelData, ReadFrame(oldPixelData.GetFrame(frame))),
                         selectionValue,
                         jpegParameters.PointTransform);
-                    newPixelData.AddFrame(CodecOutputBuffer.Create(encoded, oldPixelData.NumberOfFrames));
+                    newPixelData.AddFrame(CodecOutputBuffer.CreateEvenLength(encoded, oldPixelData.NumberOfFrames));
                 }
                 catch (Exception exception)
                 {

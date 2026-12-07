@@ -170,7 +170,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                     dcTables, acTables, useYbrFull422, cachedSymbols);
                 entropyWriter.Flush();
                 writer.WriteStandalone(JpegMarker.EOI);
-                return writer.ToEvenLengthArray();
+                return writer.ToArray();
             }
             finally
             {

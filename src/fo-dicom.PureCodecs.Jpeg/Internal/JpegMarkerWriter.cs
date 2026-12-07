@@ -55,14 +55,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 
         internal JpegEntropyBitWriter CreateEntropyWriter() => new JpegEntropyBitWriter(_sink);
 
-        internal byte[] ToEvenLengthArray()
-        {
-            var length = _sink.Count;
-            var result = new byte[length + (length & 1)];
-            Array.Copy(_sink.Buffer, result, length);
-            return result;
-        }
-
         public byte[] ToArray() => _sink.ToArray();
     }
 }

@@ -10,7 +10,6 @@ internal static partial class CodecComparison
     private static readonly DicomTransferSyntax RawSyntax = DicomTransferSyntax.ExplicitVRLittleEndian;
     internal static readonly Format[] Formats =
     [
-        new("rle", DicomTransferSyntax.RLELossless),
         new("jpeg_baseline", DicomTransferSyntax.JPEGProcess1),
         new("jpeg_process2_4", DicomTransferSyntax.JPEGProcess2_4),
         new("jpeg_lossless_14", DicomTransferSyntax.JPEGProcess14),
@@ -41,7 +40,7 @@ internal static partial class CodecComparison
             foreach (var (path, name, dataset) in raw.Concat(compressed).OrderBy(fixture => fixture.Name, StringComparer.Ordinal))
             {
                 var pixel = DicomPixelData.Create(dataset);
-                if (format.IsClassicJpeg && pixel.HighBit + 1 != pixel.BitsStored) { continue; }
+                if (pixel.HighBit + 1 != pixel.BitsStored) { continue; }
                 var encapsulated = dataset.InternalTransferSyntax.IsEncapsulated;
                 if (pixel.NumberOfFrames == 1)
                 {
@@ -71,18 +70,13 @@ internal static partial class CodecComparison
     {
         var syntax = format.Syntax;
         var color = pixel.PhotometricInterpretation.Value;
-        if (!format.IsClassicJpeg)
-        {
-            if (color == "PALETTE COLOR" && syntax.IsLossy) { return false; }
-            return color != "YBR_FULL_422" || syntax != DicomTransferSyntax.RLELossless;
-        }
-
-        var sequential = syntax == DicomTransferSyntax.JPEGProcess1 || syntax == DicomTransferSyntax.JPEGProcess2_4;
-        if (pixel.SamplesPerPixel > 1 && (pixel.PlanarConfiguration != PlanarConfiguration.Interleaved ||
-            (color != "RGB" && !(sequential && color == "YBR_FULL_422"))))
+        if (pixel.SamplesPerPixel > 1 && (color != "RGB" || pixel.PlanarConfiguration != PlanarConfiguration.Interleaved))
         {
             return false;
         }
+
+        if (color == "PALETTE COLOR" && syntax.IsLossy) { return false; }
+        if (!format.IsClassicJpeg) { return true; }
 
         if (syntax == DicomTransferSyntax.JPEGProcess14 || syntax == DicomTransferSyntax.JPEGProcess14SV1)
         {
