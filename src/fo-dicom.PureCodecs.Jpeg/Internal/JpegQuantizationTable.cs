@@ -5,7 +5,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 {
     internal sealed class JpegQuantizationTable
     {
-        private static readonly int[] ZigZagLengths = CreateZigZagLengths();
+        private static readonly ulong[] ZigZagRowMasks = CreateZigZagRowMasks();
         private readonly int[] _divisors;
         private readonly uint[] _zigzagReciprocals;
         private readonly float[] _vectorReciprocals;
@@ -56,7 +56,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             }
 
             _zigzagReciprocals = _hasByteDivisors ? new uint[divisors.Length] : Array.Empty<uint>();
-            _vectorReciprocals = _hasByteDivisors && Vector.IsHardwareAccelerated ? new float[divisors.Length] : Array.Empty<float>();
+            _vectorReciprocals = _hasByteDivisors && Vector.IsHardwareAccelerated && BitConverter.IsLittleEndian
+                && (Vector<int>.Count == 4 || Vector<int>.Count == 8) ? new float[divisors.Length] : Array.Empty<float>();
             for (var index = 0; index < _zigzagReciprocals.Length; index++)
             {
                 var divisor = (uint)_divisors[order[index]] << 3;
@@ -119,14 +120,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
         internal int QuantizeNativeToZigZag(int[] coefficients, int[] zigzag, int[]? boundedWorkspace = null)
         {
             var order = JpegZigZag.CoefficientOrder;
-            if (boundedWorkspace != null && TryQuantizeNativeVectors(coefficients, boundedWorkspace, out var vectorLength))
+            if (boundedWorkspace != null && TryQuantizeNativeVectors(coefficients, boundedWorkspace, out var nonzero))
             {
-                for (var index = 0; index < vectorLength; index++)
+                var vectorLength = 1;
+                for (var index = 0; index < order.Length; index++)
                 {
                     zigzag[index] = boundedWorkspace[order[index]];
+                    if ((nonzero & (1UL << index)) != 0)
+                    {
+                        vectorLength = index + 1;
+                    }
                 }
 
-                Array.Clear(zigzag, vectorLength, order.Length - vectorLength);
                 return vectorLength;
             }
 
@@ -174,9 +179,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             return length;
         }
 
-        internal bool TryQuantizeNativeVectors(int[] coefficients, int[] workspace, out int length)
+        internal bool TryQuantizeNativeVectors(int[] coefficients, int[] workspace, out ulong nonzero)
         {
-            length = 1;
+            nonzero = 0;
             if (_vectorReciprocals.Length == 0)
             {
                 return false;
@@ -185,35 +190,52 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             // Within the FDCT bound, reciprocal, product and addition errors remain below 1/divisor.
             var half = new Vector<float>(0.5f);
             var lanes = Vector<int>.Count;
-            var last = Vector<int>.One;
+            var laneMask = (1 << lanes) - 1;
             for (var index = 0; index < JpegBlock8x8.CoefficientCount; index += lanes)
             {
                 var values = new Vector<int>(coefficients, index);
                 var scaled = Vector.ConvertToSingle(Vector.Abs(values)) * new Vector<float>(_vectorReciprocals, index);
                 var magnitude = Vector.ConvertToInt32(scaled + half);
                 Vector.ConditionalSelect(Vector.LessThan(values, Vector<int>.Zero), -magnitude, magnitude).CopyTo(workspace, index);
-                var positions = new Vector<int>(ZigZagLengths, index);
-                last = Vector.Max(last, Vector.AndNot(positions, Vector.Equals(magnitude, Vector<int>.Zero)));
-            }
 
-            for (var lane = 0; lane < lanes; lane++)
-            {
-                length = Math.Max(length, last[lane]);
+                // Pack one zero flag per byte, then gather its low bit into the row mask.
+                var zeros = Vector.Narrow(Vector.Equals(magnitude, Vector<int>.Zero), Vector<int>.Zero);
+                var bytes = Vector.AsVectorUInt64(Vector.Narrow(zeros, Vector<short>.Zero))[0];
+                var zeroMask = unchecked((bytes & 0x0101010101010101UL) * 0x0102040810204080UL) >> 56;
+                var rowMask = (laneMask ^ (int)zeroMask) << (index & 7);
+                nonzero |= ZigZagRowMasks[((index >> 3) << 8) + rowMask];
             }
 
             return true;
         }
 
-        private static int[] CreateZigZagLengths()
+        private static ulong[] CreateZigZagRowMasks()
         {
             var order = JpegZigZag.CoefficientOrder;
-            var lengths = new int[order.Length];
+            var positions = new ulong[order.Length];
             for (var index = 0; index < order.Length; index++)
             {
-                lengths[order[index]] = index + 1;
+                positions[order[index]] = 1UL << index;
             }
 
-            return lengths;
+            var masks = new ulong[8 * 256];
+            for (var row = 0; row < 8; row++)
+            {
+                for (var mask = 1; mask < 256; mask++)
+                {
+                    ulong zigzag = 0;
+                    for (var column = 0; column < 8; column++)
+                    {
+                        if ((mask & (1 << column)) != 0)
+                        {
+                            zigzag |= positions[row * 8 + column];
+                        }
+                    }
+                    masks[(row << 8) + mask] = zigzag;
+                }
+            }
+
+            return masks;
         }
 
         private static long QuantizeNativeCoefficient(long coefficient, int quantizationDivisor)

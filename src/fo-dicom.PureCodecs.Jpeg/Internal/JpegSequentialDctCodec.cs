@@ -13,6 +13,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
     internal sealed class JpegSequentialDctCodec
     {
         private static readonly byte[] MagnitudeCategories = CreateMagnitudeCategories();
+        private const ulong BitPositionMultiplier = 0x03F79D71B4CB0A89UL;
+        private static readonly byte[] BitPositions = CreateBitPositions();
         private const int CachedMagnitude = 1024;
         private static readonly int[] PackedMagnitudes = CreatePackedMagnitudes();
         private static readonly JpegHuffmanTable?[] RecentDecodeTables = new JpegHuffmanTable?[8];
@@ -373,12 +375,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             VisitEntropyBlocks(samples, width, height, componentCount, samplePrecision, quantizationTables, useYbrFull422,
                 cachedSymbols, replay: true, (table, symbols) =>
             {
-                dcTables[table].WriteSequentialSymbol(bitWriter, symbols[0]);
-                var acTable = acTables[table];
-                for (var index = 1; index < symbols.Length; index++)
-                {
-                    acTable.WriteSequentialSymbol(bitWriter, symbols[index]);
-                }
+                bitWriter.WriteSequentialBlock(symbols, dcTables[table], acTables[table]);
             });
         }
 
@@ -425,33 +422,43 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                             var subsample = useYbrFull422 && component > 0;
                             var sourceX = blockX + horizontalBlock * 8;
                             var readTransposed = transposedColor && sourceX + (subsample ? 16 : 8) <= width && blockY + 8 <= height;
-                            if (readTransposed)
+                            JpegNativeIntegerDct.Result transform;
+                            if (typeof(T) == typeof(byte) && componentCount == 1 && sourceX + 8 <= width && blockY + 8 <= height
+                                && TryReadConstantMonochromeBlock((byte[])(object)samples, width, sourceX, blockY, out var dc))
                             {
-                                ReadTransposedColorBlock((byte[])(object)samples, width, component, sourceX, blockY, subsample, dctScratch);
-                            }
-                            else if (subsample)
-                            {
-                                ReadSubsampledChromaBlock(samples, width, height, componentCount, component, blockX / 2, blockY, samplePrecision, dctWorkspace);
+                                dctWorkspace[0] = dc;
+                                transform = JpegNativeIntegerDct.Result.Constant;
                             }
                             else
                             {
-                                ReadSampleBlock(samples, width, height, componentCount, component, sourceX, blockY, samplePrecision, dctWorkspace);
+                                if (readTransposed)
+                                {
+                                    ReadTransposedColorBlock((byte[])(object)samples, width, component, sourceX, blockY, subsample, dctScratch);
+                                }
+                                else if (subsample)
+                                {
+                                    ReadSubsampledChromaBlock(samples, width, height, componentCount, component, blockX / 2, blockY, samplePrecision, dctWorkspace);
+                                }
+                                else
+                                {
+                                    ReadSampleBlock(samples, width, height, componentCount, component, sourceX, blockY, samplePrecision, dctWorkspace);
+                                }
+                                transform = JpegNativeIntegerDct.ForwardSamples(dctWorkspace, dctScratch, scalarDctWorkspace, samplePrecision,
+                                    samplesInRange: typeof(T) == typeof(byte), inputIsTransposed: readTransposed);
                             }
-
-                            var transform = JpegNativeIntegerDct.ForwardSamples(dctWorkspace, dctScratch, scalarDctWorkspace, samplePrecision,
-                                samplesInRange: typeof(T) == typeof(byte), inputIsTransposed: readTransposed);
                             var quantization = quantizationTables[table];
-                            int length;
-                            var naturalOrder = false;
+                            var length = 1;
+                            ulong nonzero = 0;
+                            var values = zigzag;
                             if (transform == JpegNativeIntegerDct.Result.Constant)
                             {
                                 zigzag[0] = quantization.QuantizeNativeDc(dctWorkspace[0]);
                                 length = 1;
                             }
                             else if (transform == JpegNativeIntegerDct.Result.Vectorized
-                                && quantization.TryQuantizeNativeVectors(dctWorkspace, dctScratch, out length))
+                                && quantization.TryQuantizeNativeVectors(dctWorkspace, dctScratch, out nonzero))
                             {
-                                naturalOrder = true;
+                                values = dctScratch;
                             }
                             else
                             {
@@ -463,13 +470,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                             {
                                 zigzag[0] = previousDc[component];
                                 length = 1;
-                                naturalOrder = false;
+                                values = zigzag;
                             }
-                            var values = naturalOrder ? dctScratch : zigzag;
                             var difference = values[0] - previousDc[component];
                             previousDc[component] = values[0];
                             var symbolBuffer = cachedSymbols == null ? symbols.AsSpan() : cachedSymbols.AsSpan(offset + 1, 64);
-                            var count = CollectEntropySymbols(values, length, naturalOrder, difference, symbolBuffer);
+                            var count = values == dctScratch
+                                ? CollectSparseEntropySymbols(values, nonzero & ~1UL, difference, symbolBuffer)
+                                : CollectEntropySymbols(values, length, difference, symbolBuffer);
 
                             if (cachedSymbols != null)
                             {
@@ -484,15 +492,55 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             }
         }
 
-        private static int CollectEntropySymbols(int[] values, int length, bool naturalOrder, int dcDifference, Span<int> symbols)
+        private static int CollectSparseEntropySymbols(int[] values, ulong nonzero, int dcDifference, Span<int> symbols)
+        {
+            symbols[0] = PackMagnitude(dcDifference);
+            var count = 1;
+            var previous = 0;
+            var order = JpegZigZag.CoefficientOrder;
+            while (nonzero != 0)
+            {
+                var remaining = nonzero & (nonzero - 1);
+                var isolated = nonzero ^ remaining;
+                var position = BitPositions[unchecked(isolated * BitPositionMultiplier) >> 58];
+                var run = position - previous - 1;
+                while (run >= 16)
+                {
+                    symbols[count++] = 0xF0;
+                    run -= 16;
+                }
+
+                symbols[count++] = PackMagnitude(values[order[position]]) | (run << 4);
+                previous = position;
+                nonzero = remaining;
+            }
+
+            if (previous < 63)
+            {
+                symbols[count++] = 0;
+            }
+
+            return count;
+        }
+
+        private static byte[] CreateBitPositions()
+        {
+            var positions = new byte[64];
+            for (var index = 0; index < positions.Length; index++)
+            {
+                positions[unchecked((1UL << index) * BitPositionMultiplier) >> 58] = (byte)index;
+            }
+            return positions;
+        }
+
+        private static int CollectEntropySymbols(int[] values, int length, int dcDifference, Span<int> symbols)
         {
             symbols[0] = PackMagnitude(dcDifference);
             var count = 1;
             var zeroRun = 0;
-            var order = JpegZigZag.CoefficientOrder;
             for (var index = 1; index < length; index++)
             {
-                var value = values[naturalOrder ? order[index] : index];
+                var value = values[index];
                 if (value == 0)
                 {
                     zeroRun++;
@@ -619,8 +667,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             {
                 for (; index <= pixels - Vector<int>.Count; index += Vector<int>.Count)
                 {
-                    WriteRgbVector(new Vector<int>(luminance, index), Vector.ConvertToSingle(new Vector<int>(blue, index)),
-                        Vector.ConvertToSingle(new Vector<int>(red, index)), output, index * 3);
+                    var center = new Vector<int>(128);
+                    WriteRgbVector(new Vector<int>(luminance, index), new Vector<int>(blue, index) - center,
+                        new Vector<int>(red, index) - center, output, index * 3);
                 }
             }
 
@@ -687,21 +736,29 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             && (Vector<int>.Count == 4 || Vector<int>.Count == 8);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void InterpolateChroma(int[] samples, int offset, out Vector<float> first, out Vector<float> second)
+        private static void InterpolateChroma(int[] samples, int offset, out Vector<int> first, out Vector<int> second)
         {
             // The low and high halfwords hold 3a+b+2 and a+3b+1; neither sum reaches 1024.
             var pairs = new Vector<int>(samples, offset) * new Vector<int>(0x10003)
                 + new Vector<int>(samples, offset + 1) * new Vector<int>(0x30001) + new Vector<int>(0x10002);
             Vector.Widen(Vector.AsVectorInt16(pairs & new Vector<int>(0x03FC03FC)), out var low, out var high);
-            first = Vector.ConvertToSingle(low) * new Vector<float>(0.25f);
-            second = Vector.ConvertToSingle(high) * new Vector<float>(0.25f);
+            first = CenterInterpolatedChroma(low);
+            second = CenterInterpolatedChroma(high);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void WriteRgbVector(Vector<int> luminance, Vector<float> blue, Vector<float> red, byte[] output, int offset)
+        private static Vector<int> CenterInterpolatedChroma(Vector<int> weighted)
         {
-            var cb = Vector.ConvertToInt32(blue) - new Vector<int>(128);
-            var cr = Vector.ConvertToInt32(red) - new Vector<int>(128);
+            // The low float bits count in units of four at this exponent. The input is
+            // already a multiple of four, so this yields (weighted >> 2) - 128 exactly.
+            const float bias = 50331648f;
+            return Vector.AsVectorInt32(Vector.ConvertToSingle(weighted) + new Vector<float>(bias - 4 * 128))
+                - new Vector<int>(0x4C400000);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void WriteRgbVector(Vector<int> luminance, Vector<int> cb, Vector<int> cr, byte[] output, int offset)
+        {
             Vector<int> rgb;
             if (Vector.EqualsAll(cb | cr, Vector<int>.Zero))
             {
@@ -1220,6 +1277,23 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             var parsed = new ParsedSequentialFrame(frame, scans.ToArray());
             parsed.ValidateScans();
             return parsed;
+        }
+
+        private static bool TryReadConstantMonochromeBlock(byte[] samples, int width, int blockX, int blockY, out int dc)
+        {
+            ref var first = ref samples[blockY * width + blockX];
+            var row = first * 0x0101010101010101UL;
+            for (var y = 0; y < 8; y++)
+            {
+                if (Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref first, y * width)) != row)
+                {
+                    dc = 0;
+                    return false;
+                }
+            }
+
+            dc = (first - 128) * 64;
+            return true;
         }
 
         private static void ReadTransposedColorBlock(byte[] samples, int width, int component, int blockX, int blockY,

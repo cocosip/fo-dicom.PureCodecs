@@ -133,6 +133,32 @@ public sealed class JpegDctPrimitiveTests
     }
 
     [Fact]
+    public void Vector_quantization_maps_each_nonzero_coefficient_to_its_zigzag_bit()
+    {
+        var divisors = new int[64];
+        var coefficients = new int[64];
+        var workspace = new int[64];
+        Array.Fill(divisors, 1);
+        var table = new JpegQuantizationTable(divisors);
+        if (!table.TryQuantizeNativeVectors(coefficients, workspace, out var mask))
+        {
+            return;
+        }
+        Assert.Equal(0UL, mask);
+
+        var order = JpegZigZag.CoefficientOrder;
+        for (var position = 0; position < order.Length; position++)
+        {
+            var natural = order[position];
+            coefficients[natural] = (position & 1) == 0 ? 4 : -4;
+            Assert.True(table.TryQuantizeNativeVectors(coefficients, workspace, out mask));
+            Assert.Equal(1UL << position, mask);
+            Assert.Equal(coefficients[natural] / 4, workspace[natural]);
+            coefficients[natural] = 0;
+        }
+    }
+
+    [Fact]
     public void Zigzag_round_trip_preserves_coefficients()
     {
         var block = new JpegBlock8x8();

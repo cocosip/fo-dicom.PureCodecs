@@ -51,6 +51,27 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             WriteCode((uint)bit, 1);
         }
 
+        internal void WriteSequentialBlock(ReadOnlySpan<int> symbols, JpegHuffmanTable dcTable, JpegHuffmanTable acTable)
+        {
+            WriteCode(dcTable.EncodeSequentialSymbol(symbols[0], out var dcLength), dcLength);
+            var bits = _bits;
+            var count = _bitsWritten;
+            for (var index = 1; index < symbols.Length; index++)
+            {
+                var code = acTable.EncodeSequentialSymbol(symbols[index], out var length);
+                bits = (bits << length) | code;
+                count += length;
+                if (count >= 32)
+                {
+                    count -= 32;
+                    EmitWord((uint)(bits >> count));
+                }
+            }
+
+            _bits = bits;
+            _bitsWritten = count;
+        }
+
         public byte[] ToArray()
         {
             var tail = new JpegByteSink(8);

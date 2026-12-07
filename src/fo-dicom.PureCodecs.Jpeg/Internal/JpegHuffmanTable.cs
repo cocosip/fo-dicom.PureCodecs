@@ -341,11 +341,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal void WriteSequentialSymbol(JpegEntropyBitWriter writer, int entry)
+        internal uint EncodeSequentialSymbol(int entry, out int length)
         {
             var code = _encodeCodes[entry & 255];
             var category = (entry >> 8) & 31;
-            writer.WriteCode((uint)code.Code << category | (uint)entry >> 13, code.BitLength + category);
+            length = code.BitLength + category;
+            return (uint)code.Code << category | (uint)entry >> 13;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -78,6 +78,93 @@ $baseline = 'artifacts/codec-comparison/dec07-frame-baseline/host.json'
 .\benchmarks\Invoke-CodecComparison.ps1 -CompareTo $baseline -Output artifacts/codec-comparison/frame-next
 ```
 
+### JPEG Baseline and Extended follow-up
+
+The focused comparison used the same C++ executable and frozen inputs for
+three unpinned Release rounds of 128 calls per side. The encoder checks
+complete 8-bit monochrome blocks for constant samples before running the DCT
+and accumulates Huffman output bits locally per block.
+
+| Syntax and encode fixture | C# before (ms) | C# after (ms) | C# / C++ after |
+| --- | ---: | ---: | ---: |
+| Baseline, `mono8-flat` | 0.51530 | 0.46020 | 1.38 |
+| Extended, `mono8-flat` | 0.52525 | 0.47145 | 1.42 |
+| Baseline, `rgb8-odd` | 0.54360 | 0.49605 | 3.05 |
+| Extended, `rgb8-odd` | 0.53555 | 0.50910 | 3.16 |
+
+The maximum decode ratios were 1.83 for Baseline and 1.85 for Extended.
+15 of 30 operations still exceeded the 1.10x limit. All 90 measured output
+pairs matched byte for byte. The full non-RLE verification run matched all
+101 encoded and 214 decoded pairs. The focused managed test run passed all
+83 tests.
+
+[Before](../../artifacts/codec-comparison/dec07-sequential-before/summary.json) ·
+[After](../../artifacts/codec-comparison/dec07-sequential-constant/summary.json) ·
+[Full byte verification](../../artifacts/codec-comparison/dec07-sequential-final-verify/frames.jsonl)
+
+The next encoder change records the nonzero coefficient positions during
+vector quantization. Huffman symbol generation can then jump over zero runs.
+The interleaved before and after run used five unpinned rounds of 256 calls
+per side, with the same benchmark executable and C++ reference.
+
+| `rgb8-odd` encode | C# before (ms) | C# after (ms) | C# / C++ before | C# / C++ after |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 0.51120 | 0.43380 | 3.16 | 2.68 |
+| Extended | 0.51435 | 0.44570 | 3.13 | 2.70 |
+
+Both encoders took less time in all five paired rounds. The decoder code was
+unchanged. All 60 output pairs across both versions matched byte for byte.
+The full verification run matched all 101 encoded and 214 decoded pairs.
+The JPEG tests passed 84 cases with default SIMD and 37 each with AVX2
+disabled and hardware intrinsics disabled.
+
+[Interleaved timings](../../artifacts/codec-comparison/dec07-jpeg-bitmap-ab/timings.json) ·
+[Full byte verification](../../artifacts/codec-comparison/dec07-jpeg-bitmap-verify/frames.jsonl)
+
+The JPEG Huffman follow-up compared Radicom's short-code table and bit reader
+with the managed decoder. Direct refill of the local bit window and packing
+the AC value, run and block-end flag into one entry gave no consistent gain
+on `rgb8-odd`. Returning two AC symbols from a single lookup increased
+managed decode time by 5.69% to 7.78% across the two syntaxes and both
+codestream origins, using the median of the per-round changes. All three
+experiments were reverted. The final JPEG DLL hash matched the control.
+
+The five-round paired control used 256 calls per side, default SIMD and
+OS scheduling. For `rgb8-odd` decoded from the C++ stream, the retained
+Baseline version took 0.33770 ms in C# and 0.18480 ms in C++ (1.83x).
+Extended took 0.34145 ms and 0.18545 ms respectively (1.84x).
+Direct file comparison on the final build matched all 101 encoded and 214
+decoded pairs across the 11 non-RLE syntaxes. The eight JPEG 2000 Lossy
+source quality failures above still determine the validation exit status.
+
+[Packed AC timings](../../artifacts/codec-comparison/dec07-huffman-ab/paired/summary.json) ·
+[Two-symbol timings](../../artifacts/codec-comparison/dec07-huffman-ab/double-screen/summary.json) ·
+[Final byte verification](../../artifacts/codec-comparison/dec07-huffman-ab/final-verification/frames.jsonl)
+
+The JPEG RGB decode follow-up replaces the conversion of rounded 4:2:2
+chroma samples back to integers with an exact SIMD calculation. The 4:4:4
+path passes centered integer chroma directly to the same RGB converter.
+The focused `rgb8-odd` retest used seven interleaved rounds of 512 calls
+per side, default SIMD, and OS scheduling. Both decoders received the
+same C++-encoded stream for these rows. Times are medians of round medians.
+
+| Syntax | C# before (ms) | C# after (ms) | C++ after (ms) | C# / C++ before | C# / C++ after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 0.33320 | 0.32380 | 0.18430 | 1.80 | 1.76 |
+| Extended | 0.33520 | 0.31785 | 0.18480 | 1.81 | 1.72 |
+
+All 300 binary pairs from the initial five-round Baseline and Extended
+matrix and all 84 pairs from the focused retest matched. The final run
+matched all 101 encoded and 214 decoded pairs across 11 non-RLE syntaxes.
+Baseline and Extended also matched with managed AVX2 disabled and with
+managed hardware intrinsics disabled. The focused managed JPEG tests passed
+107 cases. The eight JPEG 2000 Lossy source quality checks above still
+determine the full verification exit status.
+
+[Full JPEG timing matrix](../../artifacts/codec-comparison/dec07-jpeg-color/paired/summary.json) ·
+[RGB retest](../../artifacts/codec-comparison/dec07-jpeg-color/rgb-retest/summary.json) ·
+[Full byte verification](../../artifacts/codec-comparison/dec07-jpeg-color/final-verification/frames.jsonl)
+
 ### Earlier benchmark results
 
 The Windows x64 JPEG-LS frame comparison against the repository's C++ CharLS
