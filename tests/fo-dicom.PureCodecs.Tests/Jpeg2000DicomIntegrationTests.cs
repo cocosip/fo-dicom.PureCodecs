@@ -309,6 +309,26 @@ public sealed class Jpeg2000DicomIntegrationTests
             MaxByteDifference(source.GetFrame(0).Data, lowerCompressionDecoded.GetFrame(0).Data));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Jpeg2000_small_frame_rate_layers_match_the_public_reference(bool lossy)
+    {
+        var dataset = DicomPixelDataFixtures.CreateMonochrome8(rows: 32, columns: 32);
+        var source = DicomPixelData.Create(dataset);
+        IDicomCodec pure = lossy ? new DicomJpeg2000LossyCodec() : new DicomJpeg2000LosslessCodec();
+        IDicomCodec native = lossy
+            ? new FellowOakDicom.Imaging.NativeCodec.DicomJpeg2000LossyCodec()
+            : new NativeJpeg2000LosslessCodec();
+        var actual = DicomPixelData.Create(CloneForTransferSyntax(dataset, pure.TransferSyntax), true);
+        var expected = DicomPixelData.Create(CloneForTransferSyntax(dataset, native.TransferSyntax), true);
+
+        pure.Encode(source, actual, pure.GetDefaultParameters());
+        native.Encode(source, expected, native.GetDefaultParameters());
+
+        Assert.Equal(expected.GetFrame(0).Data, actual.GetFrame(0).Data);
+    }
+
     [Fact]
     public void Jpeg2000_rate_levels_control_cod_layer_count()
     {

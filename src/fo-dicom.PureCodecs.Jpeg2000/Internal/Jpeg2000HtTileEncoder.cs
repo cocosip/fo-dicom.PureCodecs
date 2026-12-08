@@ -57,7 +57,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             var geometry = CreateBlockGeometry(pixelData, codingBitDepth, decompositionLevels);
             foreach (var component in values)
             {
-                Jpeg2000StandardIrreversibleWavelet.Forward97HighThroughputInPlace(
+                Jpeg2000StandardIrreversibleWavelet.Forward97InPlace(
                     component,
                     pixelData.Width,
                     pixelData.Height,

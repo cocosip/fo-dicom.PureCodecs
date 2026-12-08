@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using FellowOakDicom.Imaging;
 
@@ -78,13 +79,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private static byte[] EncodeIrreversibleTile(int[] samples, int width, int height, int precision, double[] steps, ushort[] encodedSteps, double rate, int sourceByteLength, int layerCount = 1, double[]? layerRates = null, int mainHeaderBytesBeforeSot = 0)
         {
-            var values = new double[samples.Length];
-            for (var i = 0; i < samples.Length; i++)
-            {
-                values[i] = samples[i];
-            }
-
-            Jpeg2000StandardIrreversibleWavelet.Forward97(values, width, height, DefaultLevels);
+            var values = Array.ConvertAll(samples, sample => (float)sample);
+            Jpeg2000StandardIrreversibleWavelet.Forward97InPlace(values, width, height, DefaultLevels);
             var coefficients = QuantizeIrreversibleOpenJpeg(values, width, height, encodedSteps, precision);
             return EncodePackets(coefficients, width, height, precision, reversible: false, layerCount: layerCount, sourceByteLength: sourceByteLength, layerRates: layerRates, mainHeaderBytesBeforeSot: mainHeaderBytesBeforeSot, encodedSteps: encodedSteps);
         }
@@ -99,9 +95,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var encodedComponents = new List<List<List<Jpeg2000EncodedBlock>>>(components.Length);
             foreach (var component in components)
             {
-                var coefficients = Jpeg2000StandardWavelet.Forward53Classic(component, width, height, DefaultLevels, 0, 0);
+                Jpeg2000StandardWavelet.Forward53InPlace(component, width, height, DefaultLevels, 0, 0);
                 encodedComponents.Add(BuildCodeBlocksByResolution(
-                    coefficients,
+                    component,
                     width,
                     height,
                     precision,
@@ -116,26 +112,36 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private static byte[] EncodeIrreversibleComponents(int[][] components, int width, int height, int precision, ushort[] encodedSteps, bool usesMultipleComponentTransform, int sourceByteLength, int layerCount, double[]? layerRates, int mainHeaderBytesBeforeSot, Jpeg2000ProgressionOrder progressionOrder)
         {
-            var values = CreateDoubleComponents(components);
-            if (values.Length == 3 && usesMultipleComponentTransform)
-            {
-                ApplyForwardIct(values);
-            }
-
+            var values = new float[components.Length][];
             var encodedComponents = new List<List<List<Jpeg2000EncodedBlock>>>(values.Length);
-            foreach (var component in values)
+            var pixelCount = width * height;
+            try
             {
-                Jpeg2000StandardIrreversibleWavelet.Forward97(component, width, height, DefaultLevels);
-                var coefficients = QuantizeIrreversibleOpenJpeg(component, width, height, encodedSteps, precision);
-                encodedComponents.Add(BuildCodeBlocksByResolution(
-                    coefficients,
-                    width,
-                    height,
-                    precision,
-                    reversible: false,
-                    encodedSteps: encodedSteps,
-                    componentIndex: encodedComponents.Count,
-                    mctNorms: usesMultipleComponentTransform ? IrreversibleMctNorms() : null));
+                for (var i = 0; i < components.Length; i++)
+                {
+                    var plane = values[i] = ArrayPool<float>.Shared.Rent(pixelCount);
+                    var samples = components[i];
+                    for (var j = 0; j < pixelCount; j++) { plane[j] = samples[j]; }
+                }
+                if (values.Length == 3 && usesMultipleComponentTransform)
+                {
+                    ApplyForwardIct(values, pixelCount);
+                }
+                for (var i = 0; i < components.Length; i++)
+                {
+                    Jpeg2000StandardIrreversibleWavelet.Forward97InPlace(values[i], width, height, DefaultLevels);
+                    QuantizeInto(values[i], components[i], width, height, encodedSteps, precision);
+                    encodedComponents.Add(BuildCodeBlocksByResolution(components[i], width, height, precision,
+                        reversible: false, encodedSteps: encodedSteps, componentIndex: i,
+                        mctNorms: usesMultipleComponentTransform ? IrreversibleMctNorms() : null));
+                }
+            }
+            finally
+            {
+                foreach (var plane in values)
+                {
+                    if (plane != null) { ArrayPool<float>.Shared.Return(plane); }
+                }
             }
 
             return EncodePackets(encodedComponents, layerCount, sourceByteLength, layerRates, mainHeaderBytesBeforeSot, reversible: false, progressionOrder: progressionOrder);
@@ -182,9 +188,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return quantized;
         }
 
-        private static int[] QuantizeIrreversibleOpenJpeg(double[] coefficients, int width, int height, ushort[] encodedSteps, int precision)
+        private static int[] QuantizeIrreversibleOpenJpeg(float[] coefficients, int width, int height, ushort[] encodedSteps, int precision)
         {
             var quantized = new int[coefficients.Length];
+            QuantizeInto(coefficients, quantized, width, height, encodedSteps, precision);
+            return quantized;
+        }
+
+        private static void QuantizeInto(float[] coefficients, int[] quantized, int width, int height, ushort[] encodedSteps, int precision)
+        {
             var component = new Jpeg2000StandardComponent(0, 0, 0, width, height, DefaultLevels, precision: 1, isSigned: true, allocateCoefficients: false);
             component.BuildCodeBlocks(CodeBlockWidth, CodeBlockHeight);
             for (var resolution = 0; resolution <= DefaultLevels; resolution++)
@@ -193,7 +205,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 {
                     foreach (var band in component.GetBands(resolution, precinct))
                     {
-                        var step = ResolveEncodedStepSize(encodedSteps, precision, resolution, band.Orientation);
+                        var step = (float)ResolveEncodedStepSize(encodedSteps, precision, resolution, band.Orientation);
                         foreach (var block in band.CodeBlocks)
                         {
                             for (var y = block.Y0; y < block.Y0 + block.Height; y++)
@@ -201,7 +213,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                                 for (var x = block.X0; x < block.X0 + block.Width; x++)
                                 {
                                     var offset = (y * width) + x;
-                                    quantized[offset] = RoundToEven((float)((float)coefficients[offset] / (float)step * (1 << Tier1FractionalBits)));
+                                    quantized[offset] = RoundToEven(coefficients[offset] / step * (1 << Tier1FractionalBits));
                                 }
                             }
                         }
@@ -209,7 +221,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 }
             }
 
-            return quantized;
         }
 
         private static byte[] EncodePackets(int[] coefficients, int width, int height, int precision, bool reversible, int layerCount, int sourceByteLength = 0, double[]? layerRates = null, int mainHeaderBytesBeforeSot = 0, ushort[]? encodedSteps = null)
@@ -397,15 +408,50 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         {
             var layerCount = Math.Max(1, layerTargets.Count);
             var layers = new List<Dictionary<Jpeg2000EncodedBlock, int>>(layerCount);
-            var projectedLayers = new List<List<Jpeg2000EncodedBlock[]>>(layerCount);
+            if (layerCount == 1 && layerTargets[0] <= 0)
+            {
+                layers.Add(SelectAllPasses(blocksByResolution));
+                return layers;
+            }
+
             var selectedPasses = CreateZeroPassSelection(blocksByResolution);
+            var baseEncoders = new Jpeg2000StandardPacketEncoder.LayeredPacketEncoder[blocksByResolution.Count];
+            var minSlope = double.MaxValue;
+            var maxSlope = 0.0;
+            for (var resolution = 0; resolution < blocksByResolution.Count; resolution++)
+            {
+                var blocks = blocksByResolution[resolution];
+                baseEncoders[resolution] = Jpeg2000StandardPacketEncoder.CreateLayeredEncoder(blocks);
+                foreach (var block in blocks)
+                {
+                    for (var pass = 1; pass <= block.PassCount && pass <= block.PassLengths.Length; pass++)
+                    {
+                        var slope = GetAdjacentPassSlope(block, pass);
+                        if (slope < minSlope) { minSlope = slope; }
+                        if (slope > maxSlope) { maxSlope = slope; }
+                    }
+                }
+            }
+
+            var baseBytes = 0;
             for (var layer = 0; layer < layerCount; layer++)
             {
                 selectedPasses = layerTargets[layer] > 0
-                    ? SelectRateControlledPasses(blocksByResolution, projectedLayers, selectedPasses, layerTargets[layer], reversible)
+                    ? SelectRateControlledPasses(blocksByResolution, selectedPasses, baseEncoders, baseBytes, layer,
+                        layerTargets[layer], minSlope, maxSlope)
                     : SelectAllPasses(blocksByResolution);
-                layers.Add(CopyPassSelection(selectedPasses));
-                projectedLayers.Add(ProjectLayer(blocksByResolution, selectedPasses));
+                layers.Add(selectedPasses);
+                if (layer + 1 < layerCount)
+                {
+                    var projected = ProjectLayer(blocksByResolution, selectedPasses);
+                    for (var resolution = 0; resolution < projected.Count; resolution++)
+                    {
+                        if (projected[resolution].Length != 0)
+                        {
+                            baseBytes += baseEncoders[resolution].MeasurePacketLength(projected[resolution], layer);
+                        }
+                    }
+                }
             }
 
             return layers;
@@ -669,72 +715,28 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private static Dictionary<Jpeg2000EncodedBlock, int> SelectRateControlledPasses(
             IReadOnlyList<List<Jpeg2000EncodedBlock>> blocksByResolution,
-            IReadOnlyList<List<Jpeg2000EncodedBlock[]>> previousLayers,
-            IReadOnlyDictionary<Jpeg2000EncodedBlock, int> previousPasses,
-            int targetTileBytes,
-            bool reversible)
+            Dictionary<Jpeg2000EncodedBlock, int> previousPasses,
+            Jpeg2000StandardPacketEncoder.LayeredPacketEncoder[] baseEncoders,
+            int baseBytes, int layer, int targetTileBytes, double low, double high)
         {
-            var selectedPasses = CopyPassSelection(previousPasses);
-            var min = double.MaxValue;
-            var max = 0.0;
-            foreach (var blocks in blocksByResolution)
-            {
-                foreach (var block in blocks)
-                {
-                    for (var pass = 1; pass <= block.PassCount && pass <= block.PassLengths.Length; pass++)
-                    {
-                        var slope = GetAdjacentPassSlope(block, pass);
-                        if (double.IsNaN(slope))
-                        {
-                            continue;
-                        }
+            if (high <= 0 || low == double.MaxValue) { return previousPasses; }
 
-                        if (slope < min)
-                        {
-                            min = slope;
-                        }
-
-                        if (slope > max)
-                        {
-                            max = slope;
-                        }
-                    }
-                }
-            }
-
-            if (max <= 0 || min == double.MaxValue)
-            {
-                return selectedPasses;
-            }
-
-            var low = min;
-            var high = max;
             var threshold = 0.0;
             var stableThreshold = 0.0;
-            var lastAllocation = selectedPasses;
-            var lastAllocationOk = false;
-
-            // The previous layers are fixed during this allocation step, so encode them once
-            // and extend a copy of that state for each candidate threshold.
-            var baseEncoders = new List<Jpeg2000StandardPacketEncoder.LayeredPacketEncoder>(blocksByResolution.Count);
-            foreach (var blocks in blocksByResolution)
+            var measuredBlocks = new Jpeg2000EncodedBlock[blocksByResolution.Count][];
+            var searches = new PassSearch[blocksByResolution.Count][];
+            var packetLengths = new int[blocksByResolution.Count];
+            for (var resolution = 0; resolution < blocksByResolution.Count; resolution++)
             {
-                baseEncoders.Add(Jpeg2000StandardPacketEncoder.CreateLayeredEncoder(blocks));
-            }
-
-            var baseBytes = 0;
-            for (var layer = 0; layer < previousLayers.Count; layer++)
-            {
-                for (var resolution = 0; resolution < blocksByResolution.Count; resolution++)
+                var blocks = blocksByResolution[resolution];
+                measuredBlocks[resolution] = new Jpeg2000EncodedBlock[blocks.Count];
+                searches[resolution] = new PassSearch[blocks.Count];
+                for (var i = 0; i < blocks.Count; i++)
                 {
-                    if (blocksByResolution[resolution].Count != 0)
-                    {
-                        baseBytes += baseEncoders[resolution].MeasurePacketLength(previousLayers[layer][resolution], layer);
-                    }
+                    searches[resolution][i].StartPass = previousPasses[blocks[i]];
                 }
             }
 
-            var candidateLayerIndex = previousLayers.Count;
             for (var iteration = 0; iteration < 128; iteration++)
             {
                 var newThreshold = (low + high) / 2.0;
@@ -744,27 +746,57 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 }
 
                 threshold = newThreshold;
-                var candidatePasses = SelectPassesAtThreshold(blocksByResolution, previousPasses, threshold);
-                var allocationSame = AreSelectionsEqual(candidatePasses, lastAllocation) && iteration != 0;
-                if ((allocationSame && !lastAllocationOk) ||
-                    (!allocationSame && EstimateLayeredTileBytes(baseBytes, baseEncoders, blocksByResolution, candidatePasses, candidateLayerIndex) > targetTileBytes))
+                if (!FitsTileBudget(threshold))
                 {
-                    lastAllocationOk = false;
                     low = threshold;
-                    lastAllocation = candidatePasses;
                     continue;
                 }
 
-                lastAllocationOk = true;
                 high = threshold;
                 stableThreshold = threshold;
-                lastAllocation = candidatePasses;
             }
 
             var goodThreshold = stableThreshold == 0.0 ? threshold : stableThreshold;
-            return goodThreshold == 0.0
-                ? selectedPasses
-                : SelectPassesAtThreshold(blocksByResolution, previousPasses, goodThreshold);
+            if (goodThreshold == 0.0) { return previousPasses; }
+            var selected = new Dictionary<Jpeg2000EncodedBlock, int>(previousPasses.Count);
+            for (var resolution = 0; resolution < blocksByResolution.Count; resolution++)
+            {
+                var blocks = blocksByResolution[resolution];
+                for (var i = 0; i < blocks.Count; i++)
+                {
+                    selected.Add(blocks[i], searches[resolution][i].Select(blocks[i], goodThreshold));
+                }
+            }
+            return selected;
+
+            bool FitsTileBudget(double candidateThreshold)
+            {
+                var total = baseBytes;
+                for (var resolution = 0; resolution < blocksByResolution.Count; resolution++)
+                {
+                    var blocks = blocksByResolution[resolution];
+                    if (blocks.Count == 0) { continue; }
+
+                    // Each resolution extends its own fixed previous-layer packet state.
+                    var projected = measuredBlocks[resolution];
+                    var changed = false;
+                    for (var index = 0; index < blocks.Count; index++)
+                    {
+                        var block = blocks[index];
+                        var passes = searches[resolution][index].Select(block, candidateThreshold);
+                        if (projected[index]?.PassCount == passes) { continue; }
+                        projected[index] = block.TruncateToPasses(passes);
+                        changed = true;
+                    }
+                    if (changed)
+                    {
+                        packetLengths[resolution] = baseEncoders[resolution].Clone().MeasurePacketLength(projected, layer);
+                    }
+                    total += packetLengths[resolution];
+                    if (total > targetTileBytes) { return false; }
+                }
+                return total <= targetTileBytes;
+            }
         }
 
         private static double GetAdjacentPassSlope(Jpeg2000EncodedBlock block, int passCount)
@@ -786,41 +818,42 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return GetDistortionDelta(block, previousPassCount, passCount) / rateDelta;
         }
 
-        private static Dictionary<Jpeg2000EncodedBlock, int> SelectPassesAtThreshold(
-            IReadOnlyList<List<Jpeg2000EncodedBlock>> blocksByResolution,
-            IReadOnlyDictionary<Jpeg2000EncodedBlock, int> previousPasses,
-            double threshold)
+        private struct PassSearch
         {
-            var selectedPasses = CopyPassSelection(previousPasses);
-            foreach (var blocks in blocksByResolution)
+            public int StartPass;
+            private bool _measured;
+            private double _largestRejected;
+            private double _smallestAccepted;
+            private int _selected;
+
+            public int Select(Jpeg2000EncodedBlock block, double threshold)
             {
-                foreach (var block in blocks)
+                // Inside this interval every slope comparison follows the same path.
+                if (_measured && threshold - _largestRejected >= DoubleMachineEpsilon &&
+                    threshold - _smallestAccepted < DoubleMachineEpsilon)
                 {
-                    var passCount = previousPasses.TryGetValue(block, out var passes) ? passes : 0;
-                    for (var pass = passCount + 1; pass <= block.PassCount && pass <= block.PassLengths.Length; pass++)
-                    {
-                        if (threshold - GetPassSlope(block, passCount, pass) < DoubleMachineEpsilon)
-                        {
-                            passCount = pass;
-                        }
-                    }
-
-                    selectedPasses[block] = passCount;
+                    return _selected;
                 }
+
+                _largestRejected = double.NegativeInfinity;
+                _smallestAccepted = double.PositiveInfinity;
+                var count = StartPass;
+                for (var pass = count + 1; pass <= block.PassCount && pass <= block.PassLengths.Length; pass++)
+                {
+                    var slope = GetPassSlope(block, count, pass);
+                    if (threshold - slope < DoubleMachineEpsilon)
+                    {
+                        count = pass;
+                        if (slope < _smallestAccepted) { _smallestAccepted = slope; }
+                    }
+                    else if (slope > _largestRejected)
+                    {
+                        _largestRejected = slope;
+                    }
+                }
+                _measured = true;
+                return _selected = count;
             }
-
-            return selectedPasses;
-        }
-
-        private static Dictionary<Jpeg2000EncodedBlock, int> CopyPassSelection(IReadOnlyDictionary<Jpeg2000EncodedBlock, int> source)
-        {
-            var copy = new Dictionary<Jpeg2000EncodedBlock, int>();
-            foreach (var pair in source)
-            {
-                copy[pair.Key] = pair.Value;
-            }
-
-            return copy;
         }
 
         private static double GetPassSlope(Jpeg2000EncodedBlock block, int basePassCount, int passCount)
@@ -849,46 +882,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return nextDistortion - previousDistortion;
         }
 
-        private static bool AreSelectionsEqual(
-            IReadOnlyDictionary<Jpeg2000EncodedBlock, int> left,
-            IReadOnlyDictionary<Jpeg2000EncodedBlock, int> right)
-        {
-            if (left.Count != right.Count)
-            {
-                return false;
-            }
-
-            foreach (var pair in left)
-            {
-                if (!right.TryGetValue(pair.Key, out var value) || value != pair.Value)
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        private static int EstimateLayeredTileBytes(
-            int baseBytes,
-            IReadOnlyList<Jpeg2000StandardPacketEncoder.LayeredPacketEncoder> baseEncoders,
-            IReadOnlyList<List<Jpeg2000EncodedBlock>> blocksByResolution,
-            IReadOnlyDictionary<Jpeg2000EncodedBlock, int> candidatePasses,
-            int candidateLayerIndex)
-        {
-            var total = baseBytes;
-            var candidateLayer = ProjectLayer(blocksByResolution, candidatePasses);
-            for (var resolution = 0; resolution < blocksByResolution.Count; resolution++)
-            {
-                if (blocksByResolution[resolution].Count != 0)
-                {
-                    total += baseEncoders[resolution].Clone().MeasurePacketLength(candidateLayer[resolution], candidateLayerIndex);
-                }
-            }
-
-            return total;
-        }
-
         private static int[] ReadSamples(byte[] frame, int bitsAllocated, int bitsStored, bool isSigned, bool encodeSignedAsUnsigned)
         {
             var bytesPerSample = bitsAllocated / 8;
@@ -914,6 +907,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private static int[][] ReadComponentSamples(byte[] frame, int samplesPerPixel, int bitsAllocated, int bitsStored, bool isSigned, bool encodeSignedAsUnsigned)
         {
             var interleaved = ReadSamples(frame, bitsAllocated, bitsStored, isSigned, encodeSignedAsUnsigned);
+            if (samplesPerPixel == 1) { return new[] { interleaved }; }
             var pixelCount = interleaved.Length / samplesPerPixel;
             var components = new int[samplesPerPixel][];
             for (var component = 0; component < samplesPerPixel; component++)
@@ -963,28 +957,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        private static double[][] CreateDoubleComponents(int[][] components)
+        private static void ApplyForwardIct(float[][] components, int pixelCount)
         {
-            var values = new double[components.Length][];
-            for (var component = 0; component < components.Length; component++)
+            for (var i = 0; i < pixelCount; i++)
             {
-                values[component] = new double[components[component].Length];
-                for (var i = 0; i < components[component].Length; i++)
-                {
-                    values[component][i] = components[component][i];
-                }
-            }
-
-            return values;
-        }
-
-        private static void ApplyForwardIct(double[][] components)
-        {
-            for (var i = 0; i < components[0].Length; i++)
-            {
-                var r = (float)components[0][i];
-                var g = (float)components[1][i];
-                var b = (float)components[2][i];
+                var r = components[0][i];
+                var g = components[1][i];
+                var b = components[2][i];
                 components[0][i] = (0.299f * r) + (0.587f * g) + (0.114f * b);
                 components[1][i] = (-0.16875f * r) - (0.331260f * g) + (0.5f * b);
                 components[2][i] = (0.5f * r) - (0.418690f * g) - (0.081310f * b);

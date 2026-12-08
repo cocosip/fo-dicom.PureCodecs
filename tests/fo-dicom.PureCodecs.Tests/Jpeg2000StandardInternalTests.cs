@@ -1355,10 +1355,10 @@ public sealed class Jpeg2000StandardInternalTests
             pixelData.BitsStored,
             true,
             false);
-        var values = samples.Select(sample => (double)sample).ToArray();
+        var values = samples.Select(sample => (float)sample).ToArray();
         InvokeStatic(
             "FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard.Jpeg2000StandardIrreversibleWavelet",
-            "Forward97",
+            "Forward97InPlace",
             values,
             pixelData.Width,
             pixelData.Height,
@@ -1554,10 +1554,10 @@ public sealed class Jpeg2000StandardInternalTests
             pixelData.BitsStored,
             true,
             false);
-        var values = samples.Select(sample => (double)sample).ToArray();
+        var values = samples.Select(sample => (float)sample).ToArray();
         InvokeStatic(
             "FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard.Jpeg2000StandardIrreversibleWavelet",
-            "Forward97",
+            "Forward97InPlace",
             values,
             pixelData.Width,
             pixelData.Height,
@@ -1629,10 +1629,10 @@ public sealed class Jpeg2000StandardInternalTests
     public void Irreversible_tile_packets_decode_to_quantized_coefficients_at_full_rate()
     {
         var source = Enumerable.Range(0, 30).Select(i => ((i * 17) - 211) * 3).ToArray();
-        var values = source.Select(sample => (double)sample).ToArray();
+        var values = source.Select(sample => (float)sample).ToArray();
         InvokeStatic(
             "FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard.Jpeg2000StandardIrreversibleWavelet",
-            "Forward97",
+            "Forward97InPlace",
             values,
             6,
             5,
@@ -1697,10 +1697,10 @@ public sealed class Jpeg2000StandardInternalTests
             pixelData.BitsStored,
             true,
             false);
-        var values = samples.Select(sample => (double)sample).ToArray();
+        var values = samples.Select(sample => (float)sample).ToArray();
         InvokeStatic(
             "FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard.Jpeg2000StandardIrreversibleWavelet",
-            "Forward97",
+            "Forward97InPlace",
             values,
             pixelData.Width,
             pixelData.Height,

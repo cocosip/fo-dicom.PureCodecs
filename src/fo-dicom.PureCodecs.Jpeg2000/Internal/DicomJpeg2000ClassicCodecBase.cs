@@ -63,7 +63,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         jpeg2000Parameters.EncodeSignedPixelValuesAsUnsigned,
                         jpeg2000Parameters.Rate,
                         layerRates,
-                        preserveSmallFrameQuality: true);
+                        // Honor progressive RateLevels for images supported by the six-resolution reference encoder.
+                        preserveSmallFrameQuality: layerCount == 1 || jpeg2000Parameters.TargetRatio != 0
+                            || oldPixelData.Width < 32 || oldPixelData.Height < 32);
                 newPixelData.AddFrame(CodecOutputBuffer.Create(
                     Jpeg2000Binary.PadToEvenLength(encoded),
                     oldPixelData.NumberOfFrames));

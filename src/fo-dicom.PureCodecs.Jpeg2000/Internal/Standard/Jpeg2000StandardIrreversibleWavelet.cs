@@ -42,14 +42,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 single[i] = (float)data[i];
             }
 
-            Forward97HighThroughputInPlace(single, width, height, levels);
+            Forward97InPlace(single, width, height, levels);
             for (var i = 0; i < data.Length; i++)
             {
                 data[i] = single[i];
             }
         }
 
-        public static void Forward97HighThroughputInPlace(float[] data, int width, int height, int levels)
+        public static void Forward97InPlace(float[] data, int width, int height, int levels)
         {
             var currentWidth = width;
             var currentHeight = height;
