@@ -234,13 +234,14 @@ public sealed class JpegEntropyTests
         Assert.Throws<DicomCodecException>(() => reader.ReadBits(16));
     }
 
-    [Fact]
-    public void Buffered_lossless_difference_rejects_category_above_precision()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(16)]
+    public void Buffered_lossless_difference_rejects_category_above_precision(int available)
     {
         var table = JpegHuffmanTable.Build(new byte[] { 1 }, new byte[] { 10 });
         var reader = new JpegEntropyBitReader(new byte[4]);
         var bits = 0UL;
-        var available = 0;
         Assert.Throws<DicomCodecException>(() =>
             table.DecodeLosslessDifference(reader, table.GetLosslessDifferences(8), 8, ref bits, ref available));
     }

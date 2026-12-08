@@ -6,7 +6,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
 {
     internal sealed class JpegHuffmanTable
     {
-        private const int LookaheadBits = 10;
+        private const int LookaheadBits = 11;
         private const int SequentialAcLookaheadBits = 11;
         private const int SequentialAcPrefixes = 1 << SequentialAcLookaheadBits;
         private readonly int[] _firstCodes;
@@ -517,6 +517,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
                 {
                     var symbol = _values[firstValue + index];
                     var category = isAc ? symbol & 15 : symbol;
+                    // The DC lookup is shared by scans down to 8-bit precision.
+                    // Larger categories need the precision check in the slow path.
+                    if (!isAc && category > 9)
+                    {
+                        continue;
+                    }
                     var length = codeLength + category;
                     var prefix = (firstCode + index) << (lookaheadBits - codeLength);
                     var symbolBits = isAc ? symbol << 4 : 0;
