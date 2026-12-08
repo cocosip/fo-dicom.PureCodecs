@@ -30,37 +30,40 @@ Future implementation work must follow that document unless the user explicitly 
 
 - Production libraries must target `netstandard2.0` only.
 - Do not add `netcoreapp`, `net8.0`, or other production target frameworks unless the user explicitly approves a design change.
-- Codec execution must be pure C#.
-- Do not use native C/C++ codec DLLs.
-- Do not use P/Invoke for codec execution.
+- Codec execution in production libraries must be pure C#. Production libraries
+  must not use native C/C++ codec DLLs or P/Invoke for codec execution.
 - Do not add a native fallback path.
 - Deliver one NuGet package.
 - The NuGet package may contain multiple DLLs, split by codec family.
 
 ## Reference Dependency Boundary
 
-- OpenJPEG, OpenJPH, and all other C/C++ codec implementations are research
-  references only. Do not copy, translate, compile, link, directly load, or
-  directly call their source or locally built binaries from this repository's
-  production code, tests, or tools. Native runtime assets transitively supplied
-  and internally used by the official `fo-dicom.Codecs` NuGet package are
-  allowed only behind that package's public C# API.
-- Interoperability, encoded-image comparison, and reference fixture generation
-  must call the public C# APIs exposed by the `fo-dicom` and
-  `fo-dicom.Codecs` NuGet packages.
-- Reference projects must use normal NuGet `PackageReference`. Do not use
+- For manual frame-level binary comparisons and performance measurements,
+  follow [the benchmark runbook](benchmarks/README.md). The standalone
+  C++ worker under `benchmarks/reference` may compile and link the documented
+  upstream sources and load the matching native libraries. Run it in a
+  separate process from the managed benchmark. Keep the worker and its native
+  dependencies out of production assemblies and the shipped NuGet package.
+- Outside that benchmark worker, use C/C++ implementations for research only.
+  Do not copy, translate, compile, link, directly load, or directly call them
+  from production code, tests, or tools.
+- DICOM-level interoperability, encapsulated Pixel Data comparison, and
+  reference fixture generation use the public C# APIs of the `fo-dicom` and
+  `fo-dicom.Codecs` NuGet packages, including native assets used internally
+  by the latter.
+- Managed reference projects must use normal NuGet `PackageReference`. Do not use
   assembly `Reference`/`HintPath`, copy or replace `fo-dicom.Codecs.dll`, or add
   a `ProjectReference`/source link to a local `fo-dicom` or
   `fo-dicom.Codecs` checkout.
-- Local `fo-dicom` and `fo-dicom.Codecs` source checkouts may be read for
-  compatibility research only. To validate a local upstream change, first
+- The standalone benchmark may use local native build inputs as documented
+  in its runbook. To validate a local upstream change through the public C# API, first
   produce a complete NuGet package and consume it from a package source through
   normal restore.
 - The `fo-dicom.Codecs` version in central package management exists only for
   ordinary NuGet restore. Do not add supported-version ranges, package-version
   checks, commit/provenance checks, assembly metadata checks, `.deps.json`
   inspection, or environment-variable switches to compatibility tooling.
-- Compatibility results must be determined only by behavior through the public
+- DICOM compatibility results must be determined only by behavior through the public
   codec APIs. Package or runtime identity must not be recorded in reference
   output and must not classify, skip, downgrade, or otherwise alter a result.
 
@@ -139,6 +142,18 @@ Important files:
 - `<FO_DICOM_CODECS_SOURCE_ROOT>\Tests\Acceptance\AcceptanceTests.cs`
 
 ## Verification
+
+After every codec change, run the [benchmark comparison](benchmarks/README.md)
+on the frozen corpus for every affected transfer syntax, in both directions.
+Compare complete encoded frames from identical input pixels and settings.
+Decode each encoder's stream and the original compressed fixtures with both
+decoders and compare the native pixel bytes exactly, including lossy syntaxes.
+Use the public API comparison for RLE. For performance-only changes, also
+compare both outputs against the saved pre-change outputs.
+
+Report encode and decode timings and exact-match counts separately for each
+syntax. Include the evidence path and identify any mismatch by fixture,
+operation and first differing byte. Count missing outputs as failed comparisons.
 
 Use the `fo-dicom.Codecs` tests and DICOM samples as the compatibility baseline,
 with stronger validation:
