@@ -221,6 +221,20 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void WriteMagSgn(MagSgnWriter writer, in QuadInfo quad, VlcTuple tuple)
         {
+            if (quad.Rho == 15 && quad.U <= 8)
+            {
+                var n0 = quad.U - (tuple.Embedding & 1);
+                var n1 = quad.U - ((tuple.Embedding >> 1) & 1);
+                var n2 = quad.U - ((tuple.Embedding >> 2) & 1);
+                var n3 = quad.U - ((tuple.Embedding >> 3) & 1);
+                var bits = (quad.MagSgn0 & ((1u << n0) - 1))
+                    | ((quad.MagSgn1 & ((1u << n1) - 1)) << n0)
+                    | ((quad.MagSgn2 & ((1u << n2) - 1)) << (n0 + n1))
+                    | ((quad.MagSgn3 & ((1u << n3) - 1)) << (n0 + n1 + n2));
+                writer.Append(bits, n0 + n1 + n2 + n3);
+                return;
+            }
+
             if ((quad.Rho & 1) != 0)
             {
                 writer.Encode(quad.MagSgn0, quad.U - (tuple.Embedding & 1));
@@ -573,7 +587,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
             public void Encode(uint codeword, int codewordLength)
             {
-                var pending = ((ulong)(codeword & ((1u << codewordLength) - 1u)) << _usedBits) | _tmp;
+                Append(codeword & ((1u << codewordLength) - 1u), codewordLength);
+            }
+
+            public void Append(uint bits, int codewordLength)
+            {
+                var pending = ((ulong)bits << _usedBits) | _tmp;
                 var count = _usedBits + codewordLength;
                 while (count >= _maxBits)
                 {

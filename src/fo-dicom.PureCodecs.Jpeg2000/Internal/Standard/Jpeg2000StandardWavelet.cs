@@ -1,6 +1,5 @@
 using System;
 using System.Buffers;
-using System.Threading.Tasks;
 
 namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 {
@@ -41,7 +40,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         internal static void Forward53InPlace(int[] data, int width, int height, int levels, int x0, int y0)
         {
-            if (data == null || data.Length != width * height)
+            if (data == null || data.Length < checked(width * height))
             {
                 throw Jpeg2000Binary.CreateException("JPEG 2000 reversible wavelet transform dimensions are invalid.");
             }
@@ -120,42 +119,36 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 {
                     var lowRows = (height + 1) >> 1;
                     var highRows = height >> 1;
-                    ForRowRanges(highRows, width * height, (start, end) =>
+                    for (var y = 0; y < highRows; y++)
                     {
-                        for (var y = start; y < end; y++)
+                        var even = 2 * y * stride;
+                        var high = (lowRows + y) * width;
+                        if (2 * y + 2 == height)
                         {
-                            var even = 2 * y * stride;
-                            var high = (lowRows + y) * width;
-                            if (2 * y + 2 == height)
-                            {
-                                for (var x = 0; x < width; x++)
-                                    work[high + x] = data[even + stride + x] - data[even + x];
-                            }
-                            else
-                            {
-                                var next = even + 2 * stride;
-                                for (var x = 0; x < width; x++)
-                                    work[high + x] = data[even + stride + x] - ((data[even + x] + data[next + x]) >> 1);
-                            }
-                        }
-                    });
-                    ForRowRanges(lowRows, width * height, (start, end) =>
-                    {
-                        for (var y = start; y < end; y++)
-                        {
-                            var even = 2 * y * stride;
-                            var low = y * width;
-                            var prior = (lowRows + Math.Max(0, y - 1)) * width;
-                            var next = (lowRows + Math.Min(y, highRows - 1)) * width;
                             for (var x = 0; x < width; x++)
-                                work[low + x] = data[even + x] + ((work[prior + x] + work[next + x] + 2) >> 2);
+                                work[high + x] = data[even + stride + x] - data[even + x];
                         }
-                    });
-                    ForRowRanges(height, width * height, (start, end) =>
+                        else
+                        {
+                            var next = even + 2 * stride;
+                            for (var x = 0; x < width; x++)
+                                work[high + x] = data[even + stride + x] - ((data[even + x] + data[next + x]) >> 1);
+                        }
+                    }
+
+                    for (var y = 0; y < lowRows; y++)
                     {
-                        for (var y = start; y < end; y++)
-                            Forward53_1D(work.AsSpan(y * width, width), data.AsSpan(y * stride, width), evenRow);
-                    });
+                        var even = 2 * y * stride;
+                        var low = y * width;
+                        var prior = (lowRows + Math.Max(0, y - 1)) * width;
+                        var next = (lowRows + Math.Min(y, highRows - 1)) * width;
+                        for (var x = 0; x < width; x++)
+                            work[low + x] = data[even + x] + ((work[prior + x] + work[next + x] + 2) >> 2);
+                    }
+
+                    for (var y = 0; y < height; y++)
+                        Forward53_1D(work.AsSpan(y * width, width), data.AsSpan(y * stride, width), evenRow);
+
                 }
                 finally { ArrayPool<int>.Shared.Return(work); }
                 return;
@@ -198,52 +191,46 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 var work = ArrayPool<int>.Shared.Rent(width * height);
                 try
                 {
-                    ForRowRanges(height, width * height, (start, end) =>
-                    {
-                        for (var y = start; y < end; y++)
-                            Inverse53_1D(data.AsSpan(y * stride, width), work.AsSpan(y * width, width), evenRow);
-                    });
+                    for (var y = 0; y < height; y++)
+                        Inverse53_1D(data.AsSpan(y * stride, width), work.AsSpan(y * width, width), evenRow);
+
                     var lowRows = (height + 1) >> 1;
                     var highRows = height >> 1;
-                    ForRowRanges(lowRows, width * height, (start, end) =>
+                    for (var y = 0; y < lowRows; y++)
                     {
-                        for (var y = start; y < end; y++)
+                        var even = 2 * y * stride;
+                        var low = y * width;
+                        var prior = (lowRows + Math.Max(0, y - 1)) * width;
+                        var next = (lowRows + Math.Min(y, highRows - 1)) * width;
+                        if (prior == next)
                         {
-                            var even = 2 * y * stride;
-                            var low = y * width;
-                            var prior = (lowRows + Math.Max(0, y - 1)) * width;
-                            var next = (lowRows + Math.Min(y, highRows - 1)) * width;
-                            if (prior == next)
-                            {
-                                for (var x = 0; x < width; x++)
-                                    data[even + x] = work[low + x] - ((work[next + x] + 1) >> 1);
-                            }
-                            else
-                            {
-                                for (var x = 0; x < width; x++)
-                                    data[even + x] = work[low + x] - ((work[prior + x] + work[next + x] + 2) >> 2);
-                            }
+                            for (var x = 0; x < width; x++)
+                                data[even + x] = work[low + x] - ((work[next + x] + 1) >> 1);
                         }
-                    });
-                    ForRowRanges(highRows, width * height, (start, end) =>
+                        else
+                        {
+                            for (var x = 0; x < width; x++)
+                                data[even + x] = work[low + x] - ((work[prior + x] + work[next + x] + 2) >> 2);
+                        }
+                    }
+
+                    for (var y = 0; y < highRows; y++)
                     {
-                        for (var y = start; y < end; y++)
+                        var even = 2 * y * stride;
+                        var high = (lowRows + y) * width;
+                        if (2 * y + 2 == height)
                         {
-                            var even = 2 * y * stride;
-                            var high = (lowRows + y) * width;
-                            if (2 * y + 2 == height)
-                            {
-                                for (var x = 0; x < width; x++)
-                                    data[even + stride + x] = work[high + x] + data[even + x];
-                            }
-                            else
-                            {
-                                var next = even + 2 * stride;
-                                for (var x = 0; x < width; x++)
-                                    data[even + stride + x] = work[high + x] + ((data[even + x] + data[next + x]) >> 1);
-                            }
+                            for (var x = 0; x < width; x++)
+                                data[even + stride + x] = work[high + x] + data[even + x];
                         }
-                    });
+                        else
+                        {
+                            var next = even + 2 * stride;
+                            for (var x = 0; x < width; x++)
+                                data[even + stride + x] = work[high + x] + ((data[even + x] + data[next + x]) >> 1);
+                        }
+                    }
+
                 }
                 finally { ArrayPool<int>.Shared.Return(work); }
                 return;
@@ -277,18 +264,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     }
                 }
             }
-        }
-
-        internal static void ForRowRanges(int rows, int samples, Action<int, int> process)
-        {
-            var workers = Math.Min(Math.Min(rows, Environment.ProcessorCount), Math.Min(8, samples / 16384));
-            if (workers < 2)
-            {
-                process(0, rows);
-                return;
-            }
-
-            Parallel.For(0, workers, worker => process(rows * worker / workers, rows * (worker + 1) / workers));
         }
 
         private static void Inverse53_1D(ReadOnlySpan<int> data, Span<int> output, bool even)

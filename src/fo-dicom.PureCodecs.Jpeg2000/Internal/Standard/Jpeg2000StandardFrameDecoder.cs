@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
 using FellowOakDicom.Imaging;
@@ -246,7 +247,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 throw Jpeg2000Binary.CreateException("JPEG 2000 resolved RGN component count does not match SIZ.");
             }
 
-            var components = CreateTileComponents(siz, componentCodingStyles, tile);
+            var htMono = siz.Components.Count == 1 && IsHighThroughput(componentCodingStyles[0]);
+            var components = CreateTileComponents(siz, componentCodingStyles, tile, htMono);
             var resolutionCount = 0;
             for (var component = 0; component < componentCodingStyles.Count; component++)
             {
@@ -271,13 +273,38 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 packedPacketHeaders);
             packetDecoder.Decode();
 
-            for (var component = 0; component < components.Length; component++)
+            if (htMono)
             {
-                DecodeComponent(
-                    components[component],
-                    componentCodingStyles[component],
-                    componentQuantizations[component],
-                    regionOfInterestShifts[component]);
+                var plane = components[0];
+                var count = checked(plane.Width * plane.Height);
+                var reversible = componentCodingStyles[0].Transformation == 1;
+                try
+                {
+                    // Empty subbands and omitted code-blocks reconstruct as zero.
+                    if (reversible)
+                    {
+                        plane.Coefficients = ArrayPool<int>.Shared.Rent(count);
+                        Array.Clear(plane.Coefficients, 0, count);
+                    }
+                    else
+                    {
+                        plane.FloatSamples = ArrayPool<float>.Shared.Rent(count);
+                        Array.Clear(plane.FloatSamples, 0, count);
+                    }
+                    DecodeComponent(plane, componentCodingStyles[0], componentQuantizations[0], regionOfInterestShifts[0]);
+                    return Pack(targetPixelData, components);
+                }
+                finally
+                {
+                    if (reversible && plane.Coefficients.Length != 0) { ArrayPool<int>.Shared.Return(plane.Coefficients); }
+                    if (plane.FloatSamples != null) { ArrayPool<float>.Shared.Return(plane.FloatSamples); }
+                }
+            }
+
+            for (var channel = 0; channel < components.Length; channel++)
+            {
+                DecodeComponent(components[channel], componentCodingStyles[channel],
+                    componentQuantizations[channel], regionOfInterestShifts[channel]);
             }
 
             if (cod.UsesMultipleComponentTransform && components.Length == 3)
@@ -292,6 +319,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
                 if (transform == 0)
                 {
+                    if (_profile == Jpeg2000DecodeProfile.HighThroughputOpenJph && targetPixelData.BitsAllocated == 8
+                        && components[0].Precision == 8 && !components[0].IsSigned)
+                    {
+                        return PackUnsignedRgb8Ict(components);
+                    }
                     ApplyInverseIct(components);
                 }
                 else if (_profile == Jpeg2000DecodeProfile.HighThroughputOpenJph
@@ -320,15 +352,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var sampleCount = component.Width * component.Height;
             if (cod.Transformation == 0)
             {
-                component.FloatSamples = new float[sampleCount];
+                component.FloatSamples ??= new float[sampleCount];
             }
 
-            Jpeg2000BlockProcessing.For(blocks.Count, sampleCount, index =>
+            foreach (var block in blocks)
             {
-                var block = blocks[index];
                 if (block.DataLength == 0 || block.TotalPasses == 0)
                 {
-                    return;
+                    continue;
                 }
 
                 var coefficients = isHt
@@ -336,13 +367,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     : DecodeStandardBlock(component, cod, qcd, block, regionOfInterestShift);
                 if (coefficients == null)
                 {
-                    return;
+                    continue;
                 }
 
                 if (component.FloatSamples != null)
                 {
                     DequantizeBlock(component, cod, qcd, block, coefficients, component.FloatSamples);
-                    return;
+                    continue;
                 }
 
                 for (var y = 0; y < block.Height; y++)
@@ -350,7 +381,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     var destination = ((block.Y0 + y) * component.Width) + block.X0;
                     Array.Copy(coefficients, y * block.Width, component.Coefficients, destination, block.Width);
                 }
-            });
+            }
 
             if (cod.Transformation == 1)
             {
@@ -420,13 +451,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     $"HTJ2K code-block decode failed at x={block.X0}, y={block.Y0}, local=({block.LocalX},{block.LocalY}), orientation={block.Orientation}, zeroBitPlanes={block.ZeroBitPlanes}, size={block.Width}x{block.Height}, passes={block.TotalPasses}, segments={DescribeSegments(block)}. {ex.Message}");
             }
 
-            var kMax = EstimateHighThroughputBandKmax(component, cod, qcd, block);
+            // Keep the coordinate-based lookup for tiles whose subband origin is offset.
+            var resolution = component.X0 == 0 && component.Y0 == 0 ? block.Resolution
+                : ResolutionForBlock(cod.DecompositionLevels, block.Orientation, block.X0, block.Y0, component.Width, component.Height);
+            var index = SubbandIndex(cod.DecompositionLevels, resolution, block.Orientation);
+            var kMax = EstimateHighThroughputBandKmax(component, cod, qcd, block, index);
             if (reversible)
             {
                 return UnscaleOpenJphReversibleCodeBlock(coefficients, kMax);
             }
 
-            UnscaleOpenJphIrreversibleCodeBlock(component, cod, qcd, block, coefficients, kMax);
+            UnscaleOpenJphIrreversibleCodeBlock(component, qcd, block, coefficients, kMax, index);
             return null;
         }
 
@@ -500,10 +535,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             Jpeg2000StandardComponent component,
             Jpeg2000ResolvedCodingStyle cod,
             Jpeg2000ResolvedQuantization qcd,
-            Jpeg2000StandardCodeBlock block)
+            Jpeg2000StandardCodeBlock block, int index)
         {
-            var resolution = ResolutionForBlock(cod.DecompositionLevels, block.Orientation, block.X0, block.Y0, component.Width, component.Height);
-            var index = SubbandIndex(cod.DecompositionLevels, resolution, block.Orientation);
             if (index >= 0 && index < qcd.StepSizes.Count)
             {
                 if (qcd.Style == Jpeg2000QuantizationStyle.None)
@@ -536,14 +569,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private static void UnscaleOpenJphIrreversibleCodeBlock(
             Jpeg2000StandardComponent component,
-            Jpeg2000ResolvedCodingStyle cod,
             Jpeg2000ResolvedQuantization qcd,
             Jpeg2000StandardCodeBlock block,
             int[] coefficients,
-            int kMax)
+            int kMax, int index)
         {
-            var resolution = ResolutionForBlock(cod.DecompositionLevels, block.Orientation, block.X0, block.Y0, component.Width, component.Height);
-            var index = SubbandIndex(cod.DecompositionLevels, resolution, block.Orientation);
             if (qcd.StepSizes.Count == 0)
             {
                 throw Jpeg2000Binary.CreateException("HTJ2K irreversible QCD marker does not contain quantization steps.");
@@ -682,7 +712,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private static Jpeg2000StandardComponent[] CreateTileComponents(
             Jpeg2000SizeSegment siz,
             IReadOnlyList<Jpeg2000ResolvedCodingStyle> componentCodingStyles,
-            Jpeg2000TileModel tile)
+            Jpeg2000TileModel tile, bool deferCoefficients = false)
         {
             var components = new Jpeg2000StandardComponent[siz.Components.Count];
             var tileX0 = checked((int)tile.X0);
@@ -707,7 +737,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     componentCodingStyles[i].DecompositionLevels,
                     source.Precision,
                     source.IsSigned,
-                    allocateCoefficients: componentCodingStyles[i].Transformation != 0);
+                    allocateCoefficients: !deferCoefficients && componentCodingStyles[i].Transformation != 0);
             }
 
             return components;
@@ -781,6 +811,29 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return result;
         }
 
+        private static byte[] PackUnsignedRgb8Ict(Jpeg2000StandardComponent[] components)
+        {
+            var luma = components[0].FloatSamples!;
+            var cb = components[1].FloatSamples!;
+            var cr = components[2].FloatSamples!;
+            var sampleCount = checked(components[0].Width * components[0].Height);
+            var pixels = new byte[checked(sampleCount * 3)];
+            for (var i = 0; i < sampleCount; i++)
+            {
+                var y = luma[i];
+                var u = cb[i];
+                var v = cr[i];
+                var offset = i * 3;
+                pixels[offset] = ToByte(y + 1.402f * v);
+                pixels[offset + 1] = ToByte((y - 0.7141363f * v) - 0.3441363f * u);
+                pixels[offset + 2] = ToByte(y + 1.772f * u);
+            }
+
+            return pixels;
+
+            static byte ToByte(float sample) => (byte)Math.Min(Math.Max(0, (int)Math.Round(sample) + 128), 255);
+        }
+
         private static void ApplyInverseRct(Jpeg2000StandardComponent[] components)
         {
             var count = components[0].Samples.Length;
@@ -836,7 +889,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 if (components.Length == 1 && floatSamples == null
                     && Vector.IsHardwareAccelerated && BitConverter.IsLittleEndian)
                 {
-                    pixel = PackIntegerVectors(integerSamples, result, bytesPerSample, bias, min, upper, max);
+                    pixel = PackIntegerVectors(integerSamples, result, bytesPerSample, pixelCount, bias, min, upper, max);
+                }
+                else if (components.Length == 1 && floatSamples != null && (bytesPerSample == 1 || bytesPerSample == 2)
+                    && Vector.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+                {
+                    pixel = PackFloatSamples(floatSamples, result, bytesPerSample, pixelCount, bias, min, upper, max);
                 }
 
                 var offset = pixel * stride + channel * bytesPerSample;
@@ -856,7 +914,48 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return result;
         }
 
-        private static int PackIntegerVectors(int[] samples, byte[] result, int bytesPerSample, int bias, int min, int max, int mask)
+        private static int PackFloatSamples(float[] samples, byte[] result, int bytesPerSample, int count, int bias, int min, int max, int mask)
+        {
+            var biasVector = new Vector<int>(bias);
+            var minimum = new Vector<int>(min);
+            var maximum = new Vector<int>(max);
+            var storedMask = new Vector<int>(mask);
+            var integralLimit = new Vector<float>(8388608f);
+            var pixel = 0;
+            for (; pixel <= count - Vector<ushort>.Count; pixel += Vector<ushort>.Count)
+            {
+                var first = new Vector<float>(samples, pixel);
+                var second = new Vector<float>(samples, pixel + Vector<int>.Count);
+                if (!Vector.LessThanAll(Vector.Abs(first), integralLimit)
+                    || !Vector.LessThanAll(Vector.Abs(second), integralLimit)) { break; }
+
+                var words = Vector.Narrow(RoundSample(first), RoundSample(second));
+                if (bytesPerSample == 2)
+                {
+                    Vector.AsVectorByte(words).CopyTo(result, pixel * 2);
+                }
+                else
+                {
+                    var packed = Vector.Narrow(words, Vector<ushort>.Zero);
+                    var chunks = Vector.AsVectorUInt64(packed);
+                    for (var i = 0; i < Vector<ulong>.Count / 2; i++)
+                    {
+                        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(result.AsSpan(pixel + 8 * i), chunks[i]);
+                    }
+                }
+            }
+            return pixel;
+
+            Vector<uint> RoundSample(Vector<float> value)
+            {
+                // Within this range, adding signed 2^23 rounds to nearest even.
+                var offset = Vector.ConditionalSelect(Vector.LessThan(value, Vector<float>.Zero), -integralLimit, integralLimit);
+                var rounded = Vector.ConvertToInt32((value + offset) - offset) + biasVector;
+                return Vector.AsVectorUInt32(Vector.Min(Vector.Max(minimum, rounded), maximum) & storedMask);
+            }
+        }
+
+        private static int PackIntegerVectors(int[] samples, byte[] result, int bytesPerSample, int count, int bias, int min, int max, int mask)
         {
             var biasVector = new Vector<int>(bias);
             var minVector = new Vector<int>(min);
@@ -865,14 +964,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var pixel = 0;
             if (bytesPerSample == 2)
             {
-                for (; pixel <= samples.Length - Vector<ushort>.Count; pixel += Vector<ushort>.Count)
+                for (; pixel <= count - Vector<ushort>.Count; pixel += Vector<ushort>.Count)
                 {
                     Vector.AsVectorByte(PackWords(pixel)).CopyTo(result, pixel * 2);
                 }
             }
             else if (bytesPerSample == 1)
             {
-                for (; pixel <= samples.Length - Vector<byte>.Count; pixel += Vector<byte>.Count)
+                for (; pixel <= count - Vector<byte>.Count; pixel += Vector<byte>.Count)
                 {
                     Vector.Narrow(PackWords(pixel), PackWords(pixel + Vector<ushort>.Count)).CopyTo(result, pixel);
                 }

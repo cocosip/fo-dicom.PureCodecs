@@ -33,6 +33,8 @@ Future implementation work must follow that document unless the user explicitly 
 - Codec execution in production libraries must be pure C#. Production libraries
   must not use native C/C++ codec DLLs or P/Invoke for codec execution.
 - Do not add a native fallback path.
+- Run each production encode or decode operation on the calling thread, including
+  frames, components, wavelet transforms and code-blocks. SIMD on that thread is permitted.
 - Deliver one NuGet package.
 - The NuGet package may contain multiple DLLs, split by codec family.
 

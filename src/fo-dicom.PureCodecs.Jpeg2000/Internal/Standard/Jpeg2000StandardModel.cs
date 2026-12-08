@@ -43,7 +43,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public bool IsSigned { get; }
 
-        public int[] Coefficients { get; }
+        public int[] Coefficients { get; internal set; }
 
         public float[]? FloatSamples { get; set; }
 
@@ -239,7 +239,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                                         coefficientX0,
                                         coefficientY0,
                                         codeBlockX1 - codeBlockX0,
-                                        codeBlockY1 - codeBlockY0));
+                                        codeBlockY1 - codeBlockY0) { Resolution = resolution });
                                 }
                             }
                         }
@@ -417,6 +417,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         public Jpeg2000StandardComponent Component { get; }
 
         public int Index { get; }
+
+        public int Resolution { get; internal set; }
 
         public int Orientation { get; }
 

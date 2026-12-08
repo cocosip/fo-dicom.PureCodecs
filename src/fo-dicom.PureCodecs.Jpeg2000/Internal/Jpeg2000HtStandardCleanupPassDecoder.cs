@@ -613,8 +613,24 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 // A full significant column fits in one read for up to 16 bit-planes.
                 if ((inf & 0xF0) == 0xF0 && u > 1 && u <= 16 && hasBottom && x + 1 < width)
                 {
-                    DecodeSignificantColumn(reader, coefficients, dp, width, inf, u, bitPlane, out var leftVn);
-                    DecodeSignificantColumn(reader, coefficients, dp + 1, width, inf >> 2, u, bitPlane, out var rightVn);
+                    uint leftVn, rightVn;
+                    if (u <= 8)
+                    {
+                        var n0 = u - ((inf >> 12) & 1);
+                        var n1 = u - ((inf >> 13) & 1);
+                        var n2 = u - ((inf >> 14) & 1);
+                        var n3 = u - ((inf >> 15) & 1);
+                        var bits = reader.ReadBits(n0 + n1 + n2 + n3);
+                        coefficients[dp] = DecodeMagnitude(bits, n0, inf, bitPlane, out _);
+                        coefficients[dp + width] = DecodeMagnitude(bits >> n0, n1, inf >> 1, bitPlane, out leftVn);
+                        coefficients[dp + 1] = DecodeMagnitude(bits >> (n0 + n1), n2, inf >> 2, bitPlane, out _);
+                        coefficients[dp + width + 1] = DecodeMagnitude(bits >> (n0 + n1 + n2), n3, inf >> 3, bitPlane, out rightVn);
+                    }
+                    else
+                    {
+                        DecodeSignificantColumn(reader, coefficients, dp, width, inf, u, bitPlane, out leftVn);
+                        DecodeSignificantColumn(reader, coefficients, dp + 1, width, inf >> 2, u, bitPlane, out rightVn);
+                    }
                     vScratch[vp] = prevVn | leftVn;
                     prevVn = rightVn;
                     dp += 2;

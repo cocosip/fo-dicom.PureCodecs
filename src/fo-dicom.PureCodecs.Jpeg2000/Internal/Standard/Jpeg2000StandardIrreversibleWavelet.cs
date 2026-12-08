@@ -122,19 +122,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         {
             if (height > 1)
             {
-                TransformColumns(data, width, height, stride, false, K97, width * height);
+                TransformColumns(data, width, height, stride, false, K97);
             }
 
             if (width > 1)
             {
-                Jpeg2000StandardWavelet.ForRowRanges(height, width * height, (start, end) =>
+                var workspace = new float[width];
+                for (var y = 0; y < height; y++)
                 {
-                    var workspace = new float[width];
-                    for (var y = start; y < end; y++)
-                    {
-                        ForwardLine(data, y * stride, 1, workspace);
-                    }
-                });
+                    ForwardLine(data, y * stride, 1, workspace);
+                }
+
             }
         }
 
@@ -152,22 +150,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private static void Inverse97_2D(float[] data, int width, int height, int stride, bool useOpenJphNormalization)
         {
             var highScale = useOpenJphNormalization ? InvK97 : OpenJpegTwoInvK97Single;
-            var parallelSamples = useOpenJphNormalization ? width * height : 0;
             if (width > 1)
             {
-                Jpeg2000StandardWavelet.ForRowRanges(height, parallelSamples, (start, end) =>
+                var workspace = new float[width];
+                for (var y = 0; y < height; y++)
                 {
-                    var workspace = new float[width];
-                    for (var y = start; y < end; y++)
-                    {
-                        InverseLine(data, y * stride, 1, workspace, highScale);
-                    }
-                });
+                    InverseLine(data, y * stride, 1, workspace, highScale);
+                }
+
             }
 
             if (height > 1)
             {
-                TransformColumns(data, width, height, stride, true, highScale, parallelSamples);
+                TransformColumns(data, width, height, stride, true, highScale);
             }
         }
 
@@ -267,14 +262,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        private static void TransformColumns(float[] data, int width, int height, int stride, bool inverse, float highScale, int parallelSamples)
+        private static void TransformColumns(float[] data, int width, int height, int stride, bool inverse, float highScale)
         {
             var x = 0;
             if (Vector.IsHardwareAccelerated && width >= Vector<float>.Count)
             {
                 var stripes = width / Vector<float>.Count;
-                Jpeg2000StandardWavelet.ForRowRanges(stripes, parallelSamples, (start, end) =>
-                    TransformColumnStripes(data, height, stride, start, end, inverse, highScale));
+                TransformColumnStripes(data, height, stride, stripes, inverse, highScale);
                 x = stripes * Vector<float>.Count;
             }
 
@@ -295,14 +289,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        private static void TransformColumnStripes(float[] data, int height, int stride, int start, int end, bool inverse, float highScale)
+        private static void TransformColumnStripes(float[] data, int height, int stride, int stripes, bool inverse, float highScale)
         {
             var bands = new Vector<float>[height];
             var low = (height + 1) / 2;
             var high = height - low;
             var lowFactor = new Vector<float>(inverse ? K97 : InvK97);
             var highFactor = new Vector<float>(highScale);
-            for (var stripe = start; stripe < end; stripe++)
+            for (var stripe = 0; stripe < stripes; stripe++)
             {
                 var x = stripe * Vector<float>.Count;
                 if (inverse)

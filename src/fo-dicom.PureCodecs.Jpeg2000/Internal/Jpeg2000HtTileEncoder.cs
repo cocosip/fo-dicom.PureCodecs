@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Numerics;
 using FellowOakDicom.Imaging;
 using FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard;
 
@@ -23,16 +24,32 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 throw Jpeg2000Binary.CreateException("HTJ2K encoder currently supports monochrome and RGB frames only.");
             }
 
-            var isSigned = pixelData.PixelRepresentation == PixelRepresentation.Signed;
-            var components = ReadReversibleComponents(frame, pixelData.SamplesPerPixel, pixelData.BitsAllocated, codingBitDepth, isSigned);
-
-            var encodedComponents = new List<List<List<Jpeg2000EncodedBlock>>>(components.Length);
+            var width = (int)pixelData.Width;
+            var height = (int)pixelData.Height;
+            var planes = new int[pixelData.SamplesPerPixel][];
+            var encodedComponents = new List<List<List<Jpeg2000EncodedBlock>>>(planes.Length);
             var geometry = CreateBlockGeometry(pixelData, codingBitDepth, decompositionLevels);
-            var exponents = Jpeg2000ReversibleBiboGains.CreateReversibleExponentBits(codingBitDepth, components.Length == 3, decompositionLevels);
-            foreach (var component in components)
+            var exponents = Jpeg2000ReversibleBiboGains.CreateReversibleExponentBits(codingBitDepth, planes.Length == 3, decompositionLevels);
+            try
             {
-                Jpeg2000StandardWavelet.Forward53InPlace(component, pixelData.Width, pixelData.Height, decompositionLevels, 0, 0);
-                encodedComponents.Add(BuildHtCodeBlocksByResolution(component, pixelData.Width, geometry, exponents));
+                for (var i = 0; i < planes.Length; i++)
+                {
+                    planes[i] = ArrayPool<int>.Shared.Rent(checked(width * height));
+                }
+                ReadReversibleComponents(frame, planes, pixelData.BitsAllocated, codingBitDepth,
+                    pixelData.PixelRepresentation == PixelRepresentation.Signed);
+                foreach (var plane in planes)
+                {
+                    Jpeg2000StandardWavelet.Forward53InPlace(plane, width, height, decompositionLevels, 0, 0);
+                    encodedComponents.Add(BuildHtCodeBlocksByResolution(plane, width, geometry, exponents));
+                }
+            }
+            finally
+            {
+                foreach (var plane in planes)
+                {
+                    if (plane != null) { ArrayPool<int>.Shared.Return(plane); }
+                }
             }
 
             return EncodePacketsByResolution(encodedComponents, progressionOrder, decompositionLevels);
@@ -50,19 +67,31 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 throw Jpeg2000Binary.CreateException("HTJ2K encoder currently supports monochrome and RGB frames only.");
             }
 
-            var isSigned = pixelData.PixelRepresentation == PixelRepresentation.Signed;
-            var values = ReadIrreversibleComponents(frame, pixelData.SamplesPerPixel, pixelData.BitsAllocated, codingBitDepth, isSigned);
-
-            var encodedComponents = new List<List<List<Jpeg2000EncodedBlock>>>(values.Length);
+            var width = (int)pixelData.Width;
+            var height = (int)pixelData.Height;
+            var planes = new float[pixelData.SamplesPerPixel][];
+            var encodedComponents = new List<List<List<Jpeg2000EncodedBlock>>>(planes.Length);
             var geometry = CreateBlockGeometry(pixelData, codingBitDepth, decompositionLevels);
-            foreach (var component in values)
+            try
             {
-                Jpeg2000StandardIrreversibleWavelet.Forward97InPlace(
-                    component,
-                    pixelData.Width,
-                    pixelData.Height,
-                    decompositionLevels);
-                encodedComponents.Add(BuildHtIrreversibleCodeBlocksByResolution(component, pixelData.Width, geometry, decompositionLevels, encodedSteps));
+                for (var i = 0; i < planes.Length; i++)
+                {
+                    planes[i] = ArrayPool<float>.Shared.Rent(checked(width * height));
+                }
+                ReadIrreversibleComponents(frame, planes, pixelData.BitsAllocated, codingBitDepth,
+                    pixelData.PixelRepresentation == PixelRepresentation.Signed);
+                foreach (var plane in planes)
+                {
+                    Jpeg2000StandardIrreversibleWavelet.Forward97InPlace(plane, width, height, decompositionLevels);
+                    encodedComponents.Add(BuildHtIrreversibleCodeBlocksByResolution(plane, width, geometry, decompositionLevels, encodedSteps));
+                }
+            }
+            finally
+            {
+                foreach (var plane in planes)
+                {
+                    if (plane != null) { ArrayPool<float>.Shared.Return(plane); }
+                }
             }
 
             return EncodePacketsByResolution(encodedComponents, progressionOrder, decompositionLevels);
@@ -476,25 +505,26 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return orientation == 3 ? 2 : orientation == 0 ? 0 : 1;
         }
 
-        private static int[][] ReadReversibleComponents(byte[] frame, int samplesPerPixel, int bitsAllocated, int bitsStored, bool isSigned)
+        private static void ReadReversibleComponents(byte[] frame, int[][] planes, int bitsAllocated, int bitsStored, bool isSigned)
         {
             var bytesPerSample = bitsAllocated / 8;
-            var count = frame.Length / bytesPerSample / samplesPerPixel;
+            var count = frame.Length / bytesPerSample / planes.Length;
             var bias = 1 << (bitsStored - 1);
             var sign = isSigned ? bias : 0;
             var mask = (1 << bitsStored) - 1;
-            var luma = new int[count];
-            if (samplesPerPixel == 1)
+            var luma = planes[0];
+            if (planes.Length == 1)
             {
-                for (var i = 0; i < count; i++)
+                var i = ReadMono16Vectors(frame, mask, sign, bias, bytesPerSample, luma, null, 1f);
+                for (; i < count; i++)
                 {
                     luma[i] = ReadCentered(frame, i * bytesPerSample, bytesPerSample, mask, sign, bias);
                 }
-                return new[] { luma };
+                return;
             }
 
-            var db = new int[count];
-            var dr = new int[count];
+            var db = planes[1];
+            var dr = planes[2];
             for (var i = 0; i < count; i++)
             {
                 var offset = i * 3 * bytesPerSample;
@@ -505,29 +535,29 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 db[i] = b - g;
                 dr[i] = r - g;
             }
-            return new[] { luma, db, dr };
         }
 
-        private static float[][] ReadIrreversibleComponents(byte[] frame, int samplesPerPixel, int bitsAllocated, int bitsStored, bool isSigned)
+        private static void ReadIrreversibleComponents(byte[] frame, float[][] planes, int bitsAllocated, int bitsStored, bool isSigned)
         {
             var bytesPerSample = bitsAllocated / 8;
-            var count = frame.Length / bytesPerSample / samplesPerPixel;
+            var count = frame.Length / bytesPerSample / planes.Length;
             var bias = 1 << (bitsStored - 1);
             var sign = isSigned ? bias : 0;
             var mask = (1 << bitsStored) - 1;
             var multiplier = 1.0f / (1 << bitsStored);
-            var luma = new float[count];
-            if (samplesPerPixel == 1)
+            var luma = planes[0];
+            if (planes.Length == 1)
             {
-                for (var i = 0; i < count; i++)
+                var i = ReadMono16Vectors(frame, mask, sign, bias, bytesPerSample, null, luma, multiplier);
+                for (; i < count; i++)
                 {
                     luma[i] = ReadCentered(frame, i * bytesPerSample, bytesPerSample, mask, sign, bias) * multiplier;
                 }
-                return new[] { luma };
+                return;
             }
 
-            var cb = new float[count];
-            var cr = new float[count];
+            var cb = planes[1];
+            var cr = planes[2];
             for (var i = 0; i < count; i++)
             {
                 var offset = i * 3 * bytesPerSample;
@@ -539,7 +569,35 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 cb[i] = (float)u;
                 cr[i] = (float)v;
             }
-            return new[] { luma, cb, cr };
+        }
+
+        private static int ReadMono16Vectors(byte[] frame, int mask, int sign, int bias, int bytesPerSample,
+            int[]? integers, float[]? samples, float multiplier)
+        {
+            if (bytesPerSample != 2 || !BitConverter.IsLittleEndian || !Vector.IsHardwareAccelerated) { return 0; }
+            var storedMask = new Vector<ushort>((ushort)mask);
+            var signBit = new Vector<ushort>((ushort)sign);
+            var center = new Vector<int>(bias);
+            var scale = new Vector<float>(multiplier);
+            var i = 0;
+            for (; i <= frame.Length / 2 - Vector<ushort>.Count; i += Vector<ushort>.Count)
+            {
+                var words = Vector.AsVectorUInt16(new Vector<byte>(frame, 2 * i));
+                Vector.Widen((words & storedMask) ^ signBit, out var low, out var high);
+                var first = Vector.AsVectorInt32(low) - center;
+                var second = Vector.AsVectorInt32(high) - center;
+                if (integers != null)
+                {
+                    first.CopyTo(integers, i);
+                    second.CopyTo(integers, i + Vector<int>.Count);
+                }
+                else
+                {
+                    (Vector.ConvertToSingle(first) * scale).CopyTo(samples!, i);
+                    (Vector.ConvertToSingle(second) * scale).CopyTo(samples!, i + Vector<int>.Count);
+                }
+            }
+            return i;
         }
 
         private static int ReadCentered(byte[] frame, int offset, int bytesPerSample, int mask, int sign, int bias)
