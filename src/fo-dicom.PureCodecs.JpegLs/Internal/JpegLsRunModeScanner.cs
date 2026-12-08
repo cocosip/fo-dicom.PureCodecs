@@ -68,9 +68,16 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal int DecodeRunLength(JpegLsGolombCodeReader reader, int remainingInLine, ref ulong cache, ref int remaining)
         {
+            var bits = RunIndexBitCounts[RunIndex];
+            if ((long)cache >= 0 && remaining > bits)
+            {
+                var length = (int)(cache >> (63 - bits));
+                cache <<= bits + 1;
+                remaining -= bits + 1;
+                return length <= remainingInLine ? length : throw new InvalidOperationException("JPEG-LS run length exceeds the remaining line length.");
+            }
             if (reader.ReadBit(ref cache, ref remaining) == 0)
             {
-                var bits = RunIndexBitCounts[RunIndex];
                 var length = bits == 0 ? 0 : reader.ReadBits(bits, ref cache, ref remaining);
                 return length <= remainingInLine ? length : throw new InvalidOperationException("JPEG-LS run length exceeds the remaining line length.");
             }

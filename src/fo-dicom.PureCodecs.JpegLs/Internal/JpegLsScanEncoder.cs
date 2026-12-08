@@ -225,6 +225,13 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             var error = ComputeError<TMode>((difference ^ sign) - sign);
             var parameter = context.GetGolombParameter();
             var corrected = error ^ context.GetErrorCorrection(parameter, default(TMode).IsLossless ? 0 : _traits.NearLossless);
+            if (default(TMode).IsByte && error == 0 && parameter == 0 && context.N < 64)
+            {
+                // A zero error maps to 0 or 1 depending on the lossless bias correction.
+                writer.WriteBits(1, corrected == 0 ? 1 : 2);
+                context.AddZeroErrors(1);
+                return prediction;
+            }
             var mapped = (corrected << 1) ^ (corrected >> 31);
             writer.EncodeMappedValue(parameter, mapped, default(TMode).IsByte ? 32 : _traits.Limit,
                 default(TMode).IsByte && default(TMode).IsLossless ? 8 : _traits.QuantizedBitsPerPixel);
@@ -282,8 +289,13 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             {
                 return Unsafe.As<TSource, ByteSampleSource>(ref input).CountRun(start, count, step, value, near);
             }
+            var lower = value - near;
+            var range = (uint)(near * 2);
             var run = 0;
-            while (run < count && Math.Abs(input.Read(start + run * step) - value) <= near) { run++; }
+            for (var index = start; run < count && (uint)(input.Read(index) - lower) <= range; index += step)
+            {
+                run++;
+            }
             return run;
         }
 
@@ -360,7 +372,9 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             public int Read(int index)
             {
                 ref var sample = ref Unsafe.Add(ref MemoryMarshal.GetReference(_samples.AsSpan()), index * 2);
-                return sample | (Unsafe.Add(ref sample, 1) << 8);
+                return BitConverter.IsLittleEndian
+                    ? Unsafe.ReadUnaligned<ushort>(ref sample)
+                    : sample | (Unsafe.Add(ref sample, 1) << 8);
             }
         }
     }

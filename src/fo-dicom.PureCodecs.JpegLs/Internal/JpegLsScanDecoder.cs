@@ -322,9 +322,9 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             reader.GetCache(out var cache, out var remaining);
             while (x <= _width)
             {
-                var id0 = ContextAt<TMode>(ref origin, ref gradients, rows[0], x);
-                var id1 = ContextAt<TMode>(ref origin, ref gradients, rows[1], x);
-                var id2 = ContextAt<TMode>(ref origin, ref gradients, rows[2], x);
+                var id0 = ContextAt<TMode>(ref origin, ref gradients, rows[0], x, out var prediction0);
+                var id1 = ContextAt<TMode>(ref origin, ref gradients, rows[1], x, out var prediction1);
+                var id2 = ContextAt<TMode>(ref origin, ref gradients, rows[2], x, out var prediction2);
                 if ((id0 | id1 | id2) == 0)
                 {
                     var run = scanner.DecodeRunLength(reader, _width - x + 1, ref cache, ref remaining);
@@ -344,32 +344,27 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
                     continue;
                 }
                 // Consume each component before acquiring the next context: all three share adaptive statistics.
-                for (var component = 0; component < 3; component++)
-                {
-                    var row = rows[component];
-                    var current = row.Current + x;
-                    var previous = row.Previous + x;
-                    var prediction = JpegLsPredictor.Predict(Unsafe.Add(ref origin, current - 1),
-                        Unsafe.Add(ref origin, previous), Unsafe.Add(ref origin, previous - 1));
-                    var id = component == 0 ? id0 : component == 1 ? id1 : id2;
-                    Unsafe.Add(ref origin, current) = DecodeRegular<TMode>(reader, ref contexts, id, prediction, ref cache, ref remaining);
-                }
+                Unsafe.Add(ref origin, rows[0].Current + x) = DecodeRegular<TMode>(reader, ref contexts, id0, prediction0, ref cache, ref remaining);
+                Unsafe.Add(ref origin, rows[1].Current + x) = DecodeRegular<TMode>(reader, ref contexts, id1, prediction1, ref cache, ref remaining);
+                Unsafe.Add(ref origin, rows[2].Current + x) = DecodeRegular<TMode>(reader, ref contexts, id2, prediction2, ref cache, ref remaining);
                 x++;
             }
             reader.SetCache(cache, remaining);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int ContextAt<TMode>(ref int origin, ref sbyte gradients, JpegLsRowState row, int x)
+        private static int ContextAt<TMode>(ref int origin, ref sbyte gradients, JpegLsRowState row, int x, out int prediction)
             where TMode : struct, ICodingMode
         {
             // x is in [1, width]; both row offsets address width + 2 initialized padding slots.
             var previous = row.Previous + x;
             var above = Unsafe.Add(ref origin, previous);
             var corner = Unsafe.Add(ref origin, previous - 1);
+            var left = Unsafe.Add(ref origin, row.Current + x - 1);
+            prediction = JpegLsPredictor.Predict(left, above, corner);
             var model = row.Model;
             return (Quantize<TMode>(model, ref gradients, Unsafe.Add(ref origin, previous + 1) - above) * 9 + Quantize<TMode>(model, ref gradients, above - corner)) * 9
-                + Quantize<TMode>(model, ref gradients, corner - Unsafe.Add(ref origin, row.Current + x - 1));
+                + Quantize<TMode>(model, ref gradients, corner - left);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -382,8 +377,8 @@ namespace FellowOakDicom.PureCodecs.JpegLs.Internal
             var maximum = default(TMode).IsByte ? 255 : _traits.MaximumSampleValue;
             prediction += (context.C ^ sign) - sign;
             if ((uint)prediction > (uint)maximum) { prediction = maximum & ~(prediction >> 31); }
-            if (default(TMode).IsByte && default(TMode).IsLossless && parameter == 0 && (long)cache < 0
-                && context.N < 64 && context.GetErrorCorrection(0, 0) == 0)
+            if (default(TMode).IsByte && parameter == 0 && (long)cache < 0 && context.N < 64
+                && (!default(TMode).IsLossless || context.GetErrorCorrection(0, 0) == 0))
             {
                 cache <<= 1;
                 remaining--;
