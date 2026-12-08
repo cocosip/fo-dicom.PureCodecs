@@ -443,21 +443,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 var scaled = ArrayPool<int>.Shared.Rent(block.Width * block.Height);
                 try
                 {
-                    var combined = 0;
-                    for (var y = 0; y < block.Height; y++)
-                    {
-                        var source = ((block.Y0 + y) * width) + block.X0;
-                        var target = y * block.Width;
-                        for (var x = 0; x < block.Width; x++)
-                        {
-                            var value = Jpeg2000HtIrreversibleQuantization.ToSignMagnitudeValue(coefficients[source + x], deltaInv);
-                            scaled[target + x] = value;
-                            combined |= value;
-                        }
-                    }
-
-                    // The threshold is a single bit, so smaller magnitudes cannot combine past it.
-                    data = ((uint)combined & 0x7FFFFFFFu) >= threshold
+                    var significant = Jpeg2000HtIrreversibleQuantization.ToSignMagnitudeBlock(
+                        coefficients, block.Y0 * width + block.X0, width, block.Width, block.Height,
+                        deltaInv, scaled, (int)threshold);
+                    data = significant
                         ? Jpeg2000HtStandardCleanupPassEncoder.Encode(scaled, block.Width, block.Height, missingMostSignificantBits)
                         : Array.Empty<byte>();
                 }

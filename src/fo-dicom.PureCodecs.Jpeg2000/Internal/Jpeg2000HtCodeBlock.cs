@@ -206,5 +206,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         {
             return Jpeg2000HtStandardCleanupPassDecoder.DecodeCoefficients(cleanupPass, refinementPasses, passCount, width, height, missingMostSignificantBits);
         }
+
     }
 }

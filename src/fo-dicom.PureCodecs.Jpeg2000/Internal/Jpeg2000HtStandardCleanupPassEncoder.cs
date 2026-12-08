@@ -45,7 +45,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
             mel.TerminateWith(vlc);
             ms.Terminate();
-            return Assemble(ms.ToArray(), mel.ToArray(), vlc.ToArray());
+            return Assemble(ms.Bytes, mel.Bytes, vlc);
         }
 
         private static void EncodeInitialQuadRow(
@@ -246,12 +246,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         {
             if (uQ0 > 2 && uQ1 > 2)
             {
-                var first = UvlcTuple.Create(uQ0 - 2);
-                var second = UvlcTuple.Create(uQ1 - 2);
-                writer.Encode(first.Prefix, first.PrefixLength);
-                writer.Encode(second.Prefix, second.PrefixLength);
-                writer.Encode(first.Suffix, first.SuffixLength);
-                writer.Encode(second.Suffix, second.SuffixLength);
+                WriteUvlc(writer, uQ0 - 2, uQ1 - 2);
                 return;
             }
 
@@ -270,21 +265,43 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void WriteUvlc(ReverseVlcWriter writer, int uQ0, int uQ1)
         {
-            var first = UvlcTuple.Create(uQ0);
-            var second = UvlcTuple.Create(uQ1);
-            writer.Encode(first.Prefix, first.PrefixLength);
-            writer.Encode(second.Prefix, second.PrefixLength);
-            writer.Encode(first.Suffix, first.SuffixLength);
-            writer.Encode(second.Suffix, second.SuffixLength);
+            if ((uQ0 | uQ1) != 0)
+            {
+                var packed = UvlcPairs[uQ0 * UvlcValueCount + uQ1];
+                writer.Encode(packed >> 5, packed & 31);
+            }
         }
 
-        private static byte[] Assemble(byte[] magSgn, byte[] mel, byte[] vlc)
+        // A 32-bit magnitude and a kappa of at least one bound the offset to 0..31.
+        private const int UvlcValueCount = 32;
+        private static readonly int[] UvlcPairs = CreateUvlcPairs();
+
+        private static int[] CreateUvlcPairs()
         {
-            var result = new byte[magSgn.Length + mel.Length + vlc.Length];
-            Buffer.BlockCopy(magSgn, 0, result, 0, magSgn.Length);
-            Buffer.BlockCopy(mel, 0, result, magSgn.Length, mel.Length);
-            Buffer.BlockCopy(vlc, 0, result, magSgn.Length + mel.Length, vlc.Length);
-            var scup = mel.Length + vlc.Length;
+            var pairs = new int[UvlcValueCount * UvlcValueCount];
+            for (var u0 = 0; u0 < UvlcValueCount; u0++)
+            {
+                var first = UvlcTuple.Create(u0);
+                for (var u1 = 0; u1 < UvlcValueCount; u1++)
+                {
+                    var second = UvlcTuple.Create(u1);
+                    var prefixLength = first.PrefixLength + second.PrefixLength;
+                    var word = first.Prefix | (second.Prefix << first.PrefixLength)
+                        | (first.Suffix << prefixLength) | (second.Suffix << (prefixLength + first.SuffixLength));
+                    var length = prefixLength + first.SuffixLength + second.SuffixLength;
+                    pairs[u0 * UvlcValueCount + u1] = (word << 5) | length;
+                }
+            }
+            return pairs;
+        }
+
+        private static byte[] Assemble(List<byte> magSgn, List<byte> mel, ReverseVlcWriter vlc)
+        {
+            var scup = mel.Count + vlc.Position;
+            var result = new byte[magSgn.Count + scup];
+            magSgn.CopyTo(result, 0);
+            mel.CopyTo(result, magSgn.Count);
+            vlc.CopyTo(result, magSgn.Count + mel.Count);
             result[result.Length - 1] = (byte)(scup >> 4);
             result[result.Length - 2] = (byte)((result[result.Length - 2] & 0xF0) | (scup & 0x0F));
             return result;
@@ -474,10 +491,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 }
             }
 
-            public byte[] ToArray()
-            {
-                return _bytes.ToArray();
-            }
+            public List<byte> Bytes => _bytes;
 
             private void EmitBit(int bit)
             {
@@ -503,60 +517,50 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             {
                 Tmp = 0xF;
                 UsedBits = 4;
-                Position = 1;
             }
 
             public int Tmp { get; private set; }
 
             public int UsedBits { get; private set; }
 
-            public int Position { get; private set; }
+            public int Position => _tail.Count + 1;
 
             public void Encode(int codeword, int codewordLength)
             {
-                while (codewordLength > 0)
+                // VLC and UVLC codewords are already limited to their declared lengths.
+                var pending = Tmp | (codeword << UsedBits);
+                var count = UsedBits + codewordLength;
+                while (count >= 7)
                 {
-                    var available = 8 - (_lastGreaterThan8F ? 1 : 0) - UsedBits;
-                    var take = Math.Min(available, codewordLength);
-                    Tmp |= (codeword & ((1 << take) - 1)) << UsedBits;
-                    UsedBits += take;
-                    available -= take;
-                    codewordLength -= take;
-                    codeword >>= take;
-                    if (available != 0)
+                    // After a byte above 0x8F, seven one bits force a stuffed zero.
+                    var stuffed = _lastGreaterThan8F && (pending & 0x7F) == 0x7F;
+                    var bits = stuffed ? 7 : 8;
+                    if (count < bits)
                     {
-                        continue;
+                        break;
                     }
-
-                    if (_lastGreaterThan8F && Tmp != 0x7F)
-                    {
-                        _lastGreaterThan8F = false;
-                        continue;
-                    }
-
-                    FlushTmp();
+                    var value = stuffed ? (byte)0x7F : (byte)pending;
+                    _tail.Add(value);
+                    _lastGreaterThan8F = value > 0x8F;
+                    pending >>= bits;
+                    count -= bits;
                 }
+                Tmp = pending;
+                UsedBits = count;
             }
 
             public void FlushTmp()
             {
                 _tail.Add((byte)Tmp);
-                Position++;
                 _lastGreaterThan8F = Tmp > 0x8F;
                 Tmp = 0;
                 UsedBits = 0;
             }
 
-            public byte[] ToArray()
+            public void CopyTo(byte[] result, int offset)
             {
-                var result = new byte[_tail.Count + 1];
-                for (var i = 0; i < _tail.Count; i++)
-                {
-                    result[i] = _tail[_tail.Count - 1 - i];
-                }
-
-                result[result.Length - 1] = 0xFF;
-                return result;
+                _tail.CopyTo(result, offset);
+                Array.Reverse(result, offset, _tail.Count);
             }
         }
 
@@ -601,10 +605,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 }
             }
 
-            public byte[] ToArray()
-            {
-                return _bytes.ToArray();
-            }
+            public List<byte> Bytes => _bytes;
         }
     }
 }

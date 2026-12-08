@@ -279,7 +279,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        private static void ForRowRanges(int rows, int samples, Action<int, int> process)
+        internal static void ForRowRanges(int rows, int samples, Action<int, int> process)
         {
             var workers = Math.Min(Math.Min(rows, Environment.ProcessorCount), Math.Min(8, samples / 16384));
             if (workers < 2)

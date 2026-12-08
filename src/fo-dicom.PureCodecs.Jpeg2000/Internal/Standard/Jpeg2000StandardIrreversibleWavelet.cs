@@ -100,7 +100,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         public static void Inverse97HighThroughputInPlace(float[] data, int width, int height, int levels) =>
             Inverse97InPlace(data, width, height, levels, useOpenJphNormalization: true);
 
-        private static void Inverse97InPlace(float[] data, int width, int height, int levels, bool useOpenJphNormalization)
+        internal static void Inverse97InPlace(float[] data, int width, int height, int levels, bool useOpenJphNormalization)
         {
             var widths = new int[levels + 1];
             var heights = new int[levels + 1];
@@ -122,16 +122,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         {
             if (height > 1)
             {
-                TransformColumns(data, width, height, stride, false, K97);
+                TransformColumns(data, width, height, stride, false, K97, width * height);
             }
 
             if (width > 1)
             {
-                var workspace = new float[width];
-                for (var y = 0; y < height; y++)
+                Jpeg2000StandardWavelet.ForRowRanges(height, width * height, (start, end) =>
                 {
-                    ForwardLine(data, y * stride, 1, workspace);
-                }
+                    var workspace = new float[width];
+                    for (var y = start; y < end; y++)
+                    {
+                        ForwardLine(data, y * stride, 1, workspace);
+                    }
+                });
             }
         }
 
@@ -149,18 +152,22 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private static void Inverse97_2D(float[] data, int width, int height, int stride, bool useOpenJphNormalization)
         {
             var highScale = useOpenJphNormalization ? InvK97 : OpenJpegTwoInvK97Single;
+            var parallelSamples = useOpenJphNormalization ? width * height : 0;
             if (width > 1)
             {
-                var workspace = new float[width];
-                for (var y = 0; y < height; y++)
+                Jpeg2000StandardWavelet.ForRowRanges(height, parallelSamples, (start, end) =>
                 {
-                    InverseLine(data, y * stride, 1, workspace, highScale);
-                }
+                    var workspace = new float[width];
+                    for (var y = start; y < end; y++)
+                    {
+                        InverseLine(data, y * stride, 1, workspace, highScale);
+                    }
+                });
             }
 
             if (height > 1)
             {
-                TransformColumns(data, width, height, stride, true, highScale);
+                TransformColumns(data, width, height, stride, true, highScale, parallelSamples);
             }
         }
 
@@ -260,72 +267,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        private static void TransformColumns(float[] data, int width, int height, int stride, bool inverse, float highScale)
+        private static void TransformColumns(float[] data, int width, int height, int stride, bool inverse, float highScale, int parallelSamples)
         {
             var x = 0;
             if (Vector.IsHardwareAccelerated && width >= Vector<float>.Count)
             {
-                // Each lane holds an independent column. Keep one stripe in the workspace.
-                var bands = new Vector<float>[height];
-                var low = (height + 1) / 2;
-                var high = height - low;
-                var lowFactor = new Vector<float>(inverse ? K97 : InvK97);
-                var highFactor = new Vector<float>(highScale);
-                for (; x <= width - Vector<float>.Count; x += Vector<float>.Count)
-                {
-                    if (inverse)
-                    {
-                        for (var y = 0; y < low; y++)
-                        {
-                            bands[y] = new Vector<float>(data, y * stride + x) * lowFactor;
-                        }
-
-                        for (var y = 0; y < high; y++)
-                        {
-                            bands[low + y] = new Vector<float>(data, (low + y) * stride + x) * highFactor;
-                        }
-
-                        LiftColumnBand(bands, 0, low, low, high, false, -Delta97InverseSingle);
-                        LiftColumnBand(bands, low, high, 0, low, true, -Gamma97InverseSingle);
-                        LiftColumnBand(bands, 0, low, low, high, false, -Beta97InverseSingle);
-                        LiftColumnBand(bands, low, high, 0, low, true, -Alpha97InverseSingle);
-                        for (var y = 0; y < low; y++)
-                        {
-                            bands[y].CopyTo(data, 2 * y * stride + x);
-                        }
-
-                        for (var y = 0; y < high; y++)
-                        {
-                            bands[low + y].CopyTo(data, (2 * y + 1) * stride + x);
-                        }
-                    }
-                    else
-                    {
-                        for (var y = 0; y < low; y++)
-                        {
-                            bands[y] = new Vector<float>(data, 2 * y * stride + x);
-                        }
-
-                        for (var y = 0; y < high; y++)
-                        {
-                            bands[low + y] = new Vector<float>(data, (2 * y + 1) * stride + x);
-                        }
-
-                        LiftColumnBand(bands, low, high, 0, low, true, Alpha97);
-                        LiftColumnBand(bands, 0, low, low, high, false, Beta97);
-                        LiftColumnBand(bands, low, high, 0, low, true, Gamma97);
-                        LiftColumnBand(bands, 0, low, low, high, false, Delta97);
-                        for (var y = 0; y < low; y++)
-                        {
-                            (bands[y] * lowFactor).CopyTo(data, y * stride + x);
-                        }
-
-                        for (var y = 0; y < high; y++)
-                        {
-                            (bands[low + y] * highFactor).CopyTo(data, (low + y) * stride + x);
-                        }
-                    }
-                }
+                var stripes = width / Vector<float>.Count;
+                Jpeg2000StandardWavelet.ForRowRanges(stripes, parallelSamples, (start, end) =>
+                    TransformColumnStripes(data, height, stride, start, end, inverse, highScale));
+                x = stripes * Vector<float>.Count;
             }
 
             if (x < width)
@@ -340,6 +290,71 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     else
                     {
                         ForwardLine(data, x, stride, workspace);
+                    }
+                }
+            }
+        }
+
+        private static void TransformColumnStripes(float[] data, int height, int stride, int start, int end, bool inverse, float highScale)
+        {
+            var bands = new Vector<float>[height];
+            var low = (height + 1) / 2;
+            var high = height - low;
+            var lowFactor = new Vector<float>(inverse ? K97 : InvK97);
+            var highFactor = new Vector<float>(highScale);
+            for (var stripe = start; stripe < end; stripe++)
+            {
+                var x = stripe * Vector<float>.Count;
+                if (inverse)
+                {
+                    for (var y = 0; y < low; y++)
+                    {
+                        bands[y] = new Vector<float>(data, y * stride + x) * lowFactor;
+                    }
+
+                    for (var y = 0; y < high; y++)
+                    {
+                        bands[low + y] = new Vector<float>(data, (low + y) * stride + x) * highFactor;
+                    }
+
+                    LiftColumnBand(bands, 0, low, low, high, false, -Delta97InverseSingle);
+                    LiftColumnBand(bands, low, high, 0, low, true, -Gamma97InverseSingle);
+                    LiftColumnBand(bands, 0, low, low, high, false, -Beta97InverseSingle);
+                    LiftColumnBand(bands, low, high, 0, low, true, -Alpha97InverseSingle);
+                    for (var y = 0; y < low; y++)
+                    {
+                        bands[y].CopyTo(data, 2 * y * stride + x);
+                    }
+
+                    for (var y = 0; y < high; y++)
+                    {
+                        bands[low + y].CopyTo(data, (2 * y + 1) * stride + x);
+                    }
+                }
+                else
+                {
+                    for (var y = 0; y < low; y++)
+                    {
+                        bands[y] = new Vector<float>(data, 2 * y * stride + x);
+                    }
+
+                    for (var y = 0; y < high; y++)
+                    {
+                        bands[low + y] = new Vector<float>(data, (2 * y + 1) * stride + x);
+                    }
+
+                    LiftColumnBand(bands, low, high, 0, low, true, Alpha97);
+                    LiftColumnBand(bands, 0, low, low, high, false, Beta97);
+                    LiftColumnBand(bands, low, high, 0, low, true, Gamma97);
+                    LiftColumnBand(bands, 0, low, low, high, false, Delta97);
+                    for (var y = 0; y < low; y++)
+                    {
+                        (bands[y] * lowFactor).CopyTo(data, y * stride + x);
+                    }
+
+                    for (var y = 0; y < high; y++)
+                    {
+                        (bands[low + y] * highFactor).CopyTo(data, (low + y) * stride + x);
                     }
                 }
             }

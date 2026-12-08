@@ -421,6 +421,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 vlcValue = vlc.Advance(t1 & 0x7u);
 
                 var uvlcMode = ((uint)(t0 & 0x8) << 3) | ((uint)(t1 & 0x8) << 4);
+                if (uvlcMode == 0)
+                {
+                    scratch[sp + 1] = 1;
+                    scratch[sp + 3] = 1;
+                    continue;
+                }
+
                 if (uvlcMode == 0xC0)
                 {
                     run -= 2;
@@ -512,6 +519,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     vlcValue = vlc.Advance(t1 & 0x7u);
 
                     var uvlcMode = ((uint)(t0 & 0x8) << 3) | ((uint)(t1 & 0x8) << 4);
+                    if (uvlcMode == 0)
+                    {
+                        scratch[sp + 1] = 0;
+                        scratch[sp + 3] = 0;
+                        continue;
+                    }
+
                     var uvlcEntry = Jpeg2000HtStandardTables.UvlcTable1[uvlcMode + (vlcValue & 0x3F)];
                     vlcValue = vlc.Advance(uvlcEntry & 0x7u);
                     uvlcEntry >>= 3;
@@ -585,6 +599,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 if (u > mmsbp2)
                 {
                     throw Jpeg2000Binary.CreateException($"HTJ2K cleanup pass has an invalid U value. U={u}, max={mmsbp2}, x={x}, y={y}, inf=0x{inf:X4}, uq={uq}.");
+                }
+
+                if ((inf & 0xF0) == 0)
+                {
+                    vScratch[vp] = prevVn;
+                    prevVn = 0;
+                    dp += 2;
+                    x += 2;
+                    continue;
                 }
 
                 // A full significant column fits in one read for up to 16 bit-planes.

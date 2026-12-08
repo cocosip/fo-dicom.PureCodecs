@@ -45,11 +45,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public int[] Coefficients { get; }
 
-        public float[]? HighThroughputSamples { get; set; }
+        public float[]? FloatSamples { get; set; }
 
         public int[] Samples { get; set; }
-
-        public double[]? FloatSamples { get; set; }
 
         public IEnumerable<int> GetPrecincts(int resolution)
         {

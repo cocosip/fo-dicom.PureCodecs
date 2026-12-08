@@ -62,7 +62,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             var mantissa = (double)((encodedStep & 0x7FF) | 0x800) * OrientationGain(orientation);
             mantissa /= 1 << 11;
             mantissa /= 1u << exponent;
-            return mantissa / Math.Pow(2, 31 - kMax);
+            return mantissa / (1UL << (31 - kMax));
         }
 
         public static void FromSignMagnitude(int[] coefficients, float delta, float[] samples, int offset, int stride, int width, int height)
@@ -104,6 +104,55 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
 
             return scaled;
+        }
+
+        public static bool ToSignMagnitudeBlock(float[] coefficients, int offset, int stride, int width, int height,
+            float deltaInv, int[] scaled, int threshold)
+        {
+            var scale = new Vector<float>(deltaInv);
+            var integralLimit = new Vector<float>(8388608f);
+            var saturationLimit = new Vector<float>(2147483648f);
+            var signMask = new Vector<int>(int.MinValue);
+            var vectorCombined = Vector<int>.Zero;
+            var combined = 0;
+            var target = 0;
+            for (var y = 0; y < height; y++, offset += stride)
+            {
+                var x = 0;
+                if (Vector.IsHardwareAccelerated)
+                {
+                    for (; x <= width - Vector<float>.Count; x += Vector<float>.Count, target += Vector<float>.Count)
+                    {
+                        var values = new Vector<float>(coefficients, offset + x) * scale;
+                        var absolute = Vector.Abs(values);
+                        if (!Vector.LessThanAll(absolute, saturationLimit))
+                        {
+                            break;
+                        }
+
+                        // Adding 2^23 rounds a smaller positive float to the nearest even integer.
+                        // Above that limit every representable float already has an integral value.
+                        var rounded = Vector.ConditionalSelect(Vector.LessThan(absolute, integralLimit),
+                            (absolute + integralLimit) - integralLimit, absolute);
+                        var magnitude = Vector.ConvertToInt32(rounded);
+                        var sign = Vector.AsVectorInt32(values) & signMask & Vector.GreaterThan(magnitude, Vector<int>.Zero);
+                        var encoded = magnitude | sign;
+                        encoded.CopyTo(scaled, target);
+                        vectorCombined |= encoded;
+                    }
+                }
+
+                for (; x < width; x++, target++)
+                {
+                    var encoded = ToSignMagnitudeValue(coefficients[offset + x], deltaInv);
+                    scaled[target] = encoded;
+                    combined |= encoded;
+                }
+            }
+
+            // The threshold is a power of two, so OR preserves the significance check.
+            return (combined & int.MaxValue) >= threshold
+                || Vector.GreaterThanOrEqualAny(vectorCombined & new Vector<int>(int.MaxValue), new Vector<int>(threshold));
         }
 
         public static int ToSignMagnitudeValue(double value, float deltaInv)
