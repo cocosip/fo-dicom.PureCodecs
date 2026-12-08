@@ -127,27 +127,11 @@ dotnet test fo-dicom.PureCodecs.slnx -c Release -- --filter-trait "Requires=Nati
 
 ## Performance Benchmarks
 
-Run the standalone benchmark project on demand to investigate codec
-throughput, interoperability, and pixel or codestream differences. CI/CD
-builds the main solution and runs the normal tests.
-
-```powershell
-dotnet run -c Release --project benchmarks/fo-dicom.PureCodecs.Benchmarks -- --compare --format rle --case mono8-tiny --runs 10
-```
-
-Omit `--case` to screen a format and omit `--format` to screen all twelve
-transfer syntaxes in one invocation. The default selects one original image
-and the smallest supplied compressed image per syntax. Add `--full` for the
-full fixture matrix or `--verify-only` to run only the validation phase.
-See the [performance workflow](docs/development/codec-performance-validation.md#quick-local-comparison)
-for interpreting results and reproducing a suspected regression.
-See the [fixture commands](benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/README.md#rebuild-the-selected-fixtures)
-to rebuild selected DICOM files or export a single frame and its pixel layout.
-
-The performance gates are `1.00` for RLE and `1.20` for all other codecs.
-The [current benchmark results](docs/development/verification-baseline.md#current-results)
-record complete-matrix correctness, binary comparisons and paired timings,
-including failures and cases requiring a performance retest.
+Use the [benchmark guide](benchmarks/README.md) to build the independent C++
+driver, compare encoded and decoded frame bytes, and run paired timings for
+the 11 non-RLE transfer syntaxes. The [validation specification](docs/development/codec-performance-validation.md#performance-acceptance)
+defines the performance gates. The [verification baseline](docs/development/verification-baseline.md#dicom-pixel-data-and-independent-c-comparison)
+records the current byte comparisons, timings, and open failures.
 
 The managed-codec performance suite measures codec-boundary and
 `DicomTranscoder` encode/decode costs for the bundled RLE, JPEG, JPEG-LS, and

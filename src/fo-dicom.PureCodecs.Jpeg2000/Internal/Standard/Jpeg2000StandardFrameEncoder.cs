@@ -22,7 +22,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             bool usesMultipleComponentTransform,
             bool encodeSignedPixelValuesAsUnsigned,
             double rate,
-            double[]? layerRates = null)
+            double[]? layerRates = null,
+            bool preserveSmallFrameQuality = false)
         {
             if (pixelData.SamplesPerPixel != 1 && pixelData.SamplesPerPixel != 3)
             {
@@ -35,6 +36,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var isSigned = pixelData.PixelRepresentation == PixelRepresentation.Signed && !encodeSignedPixelValuesAsUnsigned;
             var components = ReadComponentSamples(frame, pixelData.SamplesPerPixel, pixelData.BitsAllocated, precision, isSigned, encodeSignedPixelValuesAsUnsigned);
             var rateControlSourceByteLength = CalculateRateControlSourceByteLength(frame.Length, precision, pixelData.BitsAllocated);
+            if (preserveSmallFrameQuality && rateControlSourceByteLength < 4096 && (components.Length > 1 || layerCount > 1))
+            {
+                layerRates = null;
+            }
             ApplyForwardLevelShift(components, precision, isSigned);
 
             var irreversibleSteps = irreversible ? Jpeg2000QuantizationTable.CreateIrreversibleSteps(DefaultLevels, DefaultIrreversibleQuality) : Array.Empty<double>();
@@ -229,9 +234,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             Jpeg2000ProgressionOrder progressionOrder)
         {
             var allBlocks = FlattenBlocks(components);
-            // Keep the small-frame quality policy for multilayer and color encodes.
-            var useRateControl = (components.Count == 1 && layerCount == 1) || sourceByteLength >= 4096;
-            var layerTargets = CreateLayerByteTargets(useRateControl ? layerRates : null, Math.Max(1, layerCount), sourceByteLength, mainHeaderBytesBeforeSot);
+            var layerTargets = CreateLayerByteTargets(layerRates, Math.Max(1, layerCount), sourceByteLength, mainHeaderBytesBeforeSot);
             var layerSelections = AllocateLayerSelections(allBlocks, layerTargets, reversible);
             var layeredComponents = new List<List<List<Jpeg2000EncodedBlock[]>>>(layerSelections.Count);
             foreach (var selected in layerSelections)

@@ -62,7 +62,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         usesMct,
                         jpeg2000Parameters.EncodeSignedPixelValuesAsUnsigned,
                         jpeg2000Parameters.Rate,
-                        layerRates);
+                        layerRates,
+                        preserveSmallFrameQuality: true);
                 newPixelData.AddFrame(CodecOutputBuffer.Create(
                     Jpeg2000Binary.PadToEvenLength(encoded),
                     oldPixelData.NumberOfFrames));

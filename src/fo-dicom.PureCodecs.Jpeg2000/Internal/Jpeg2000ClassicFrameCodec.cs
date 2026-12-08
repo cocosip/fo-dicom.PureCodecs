@@ -19,7 +19,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             bool usesMultipleComponentTransform,
             bool encodeSignedPixelValuesAsUnsigned,
             double rate = 20,
-            double[]? layerRates = null)
+            double[]? layerRates = null,
+            bool preserveSmallFrameQuality = false)
         {
             ValidatePixelData(pixelData, frame);
 
@@ -32,7 +33,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 usesMultipleComponentTransform,
                 encodeSignedPixelValuesAsUnsigned,
                 rate,
-                layerRates);
+                layerRates,
+                preserveSmallFrameQuality);
         }
 
         public byte[] DecodeFrame(DicomPixelData targetPixelData, byte[] codestream)

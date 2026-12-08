@@ -1011,6 +1011,25 @@ public sealed class Jpeg2000StandardInternalTests
     }
 
     [Fact]
+    public void Standard_small_frame_encoder_honors_explicit_layer_rates()
+    {
+        var dataset = DicomPixelDataFixtures.CreateMonochrome8(rows: 32, columns: 32);
+        var pixelData = DicomPixelData.Create(dataset);
+        var source = pixelData.GetFrame(0).Data;
+        var codec = new Jpeg2000ClassicFrameCodec();
+        byte[] Encode(double[] layerRates) => codec.EncodeFrame(
+            pixelData, source, irreversible: false, qualityTolerance: 0, Jpeg2000ProgressionOrder.LRCP,
+            layerCount: layerRates.Length, usesMultipleComponentTransform: false,
+            encodeSignedPixelValuesAsUnsigned: false, layerRates: layerRates);
+
+        var rateControlled = Encode(new[] { 1280d, 0d });
+        var unrestricted = Encode(new[] { 0d, 0d });
+
+        Assert.False(rateControlled.AsSpan().SequenceEqual(unrestricted));
+        Assert.Equal(source, codec.DecodeFrame(pixelData, rateControlled));
+    }
+
+    [Fact]
     public void Standard_layer_truncated_codestream_decodes_early_quality_layer_at_lower_quality()
     {
         var dataset = DicomPixelDataFixtures.CreateMonochrome8(rows: 64, columns: 64);

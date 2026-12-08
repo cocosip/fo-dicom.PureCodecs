@@ -5,7 +5,7 @@ param(
     [ValidateRange(3, 100)][int]$Rounds = 3,
     [ValidateRange(10, 100000)][int]$Runs = 128,
     [Parameter(Mandatory)][string]$Output,
-    [string]$Reference = (Join-Path $PSScriptRoot '../artifacts/benchmarks-native/native-bench.exe'),
+    [string]$Reference = (Join-Path $PSScriptRoot '../artifacts/benchmarks-native/radicom-native-bench.exe'),
     [string]$CompareTo,
     [switch]$ReferenceFirst,
     [switch]$FrameTiming
@@ -29,14 +29,16 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $executable = Join-Path $PSScriptRoot 'fo-dicom.PureCodecs.Benchmarks/bin/Release/net10.0/fo-dicom.PureCodecs.Benchmarks.dll'
 if (-not (Test-Path -LiteralPath $executable)) { throw 'Build the benchmark project in Release first.' }
-if (-not (Test-Path -LiteralPath $Reference -PathType Leaf)) { throw 'Build benchmarks/reference/native-bench.exe first.' }
+if (-not (Test-Path -LiteralPath $Reference -PathType Leaf)) { throw 'Build the C++ worker with benchmarks/reference/build.ps1 first.' }
 $native = (Resolve-Path -LiteralPath $Reference).Path
+$nativeLibrary = Join-Path (Split-Path $native) 'Dicom.Native.dll'
+if (-not (Test-Path -LiteralPath $nativeLibrary -PathType Leaf)) { throw 'Keep Dicom.Native.dll beside radicom-native-bench.exe.' }
 $manifest = Join-Path $PSScriptRoot 'fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/hashes.json'
 Assert-ComparisonFixtures (Join-Path (Split-Path $executable) 'ComparisonFixtures') $manifest
 $pinCpu = $PSBoundParameters.ContainsKey('Cpu')
 if (Test-Path -LiteralPath $Output) { throw "Choose a new output directory: $Output" }
 $settings = [ordered]@{
-    Boundary = 'In-memory PureCodecs and standalone C++ frame codecs'
+    Boundary = 'In-memory PureCodecs and radicom-codecs C++ frame codecs'
     TimingStatistic = 'Median of per-round medians'
     Architecture = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
     OsVersion = [Environment]::OSVersion.Version.ToString()
@@ -54,6 +56,7 @@ $settings = [ordered]@{
     Case = $Case
     FixtureManifestSha256 = (Get-FileHash -LiteralPath $manifest).Hash
     ReferenceSha256 = (Get-FileHash -LiteralPath $native).Hash
+    ReferenceLibrarySha256 = (Get-FileHash -LiteralPath $nativeLibrary).Hash
 }
 if ($CompareTo) {
     $baseline = Get-Content -LiteralPath $CompareTo -Raw | ConvertFrom-Json

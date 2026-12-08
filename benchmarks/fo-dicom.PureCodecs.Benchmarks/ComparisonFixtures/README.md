@@ -7,8 +7,7 @@ and crops. The upstream [license](LICENSE) accompanies this snapshot.
 
 Files beginning with `ref-` are existing compressed decode inputs. Use these
 files as supplied for interoperability and decoder comparison. New encodings
-are produced by the PureCodecs frame codecs and the C++ driver in
-`benchmarks/reference/native.cpp`.
+are produced by the PureCodecs frame codecs and the [local C++ driver](../../reference/native.cpp).
 
 The corpus contains 25 frames. The C++ comparison excludes `ref-rle` and
 packed `ybr422`, matching the native adapter's input limits.
@@ -60,7 +59,6 @@ Monochrome uses no interleaving and interleaved RGB uses sample interleaving
 on both sides. Each API call processes one frame.
 
 The [maintained verification baseline](../../../docs/development/verification-baseline.md)
-records current exact encoded-byte and same-stream decoder comparisons. Follow
-the [comparison procedure](../../../docs/development/codec-performance-validation.md)
-for complete-matrix qualification and paired timings. The C++ frame benchmark
-excludes RLE.
+records current exact encoded-byte and same-stream decoder comparisons. The
+[benchmark runbook](../../README.md) gives the build, byte comparison, and
+paired timing commands.

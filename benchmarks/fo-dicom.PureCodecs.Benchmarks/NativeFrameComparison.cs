@@ -15,9 +15,9 @@ internal static partial class CodecComparison
     {
         try
         {
-            if (args.Length == 0) { throw new ArgumentException("Supply the path to native-bench.exe."); }
+            if (args.Length == 0) { throw new ArgumentException("Supply the path to radicom-native-bench.exe."); }
             var executable = Path.GetFullPath(args[0]);
-            if (!File.Exists(executable)) { throw new FileNotFoundException("Build benchmarks/reference first.", executable); }
+            if (!File.Exists(executable)) { throw new FileNotFoundException("Build the C++ worker with benchmarks/reference/build.ps1 first.", executable); }
             var options = Options.Parse(args[1..]);
             if (!options.FrameTiming) { throw new ArgumentException("This comparison operates on single frames."); }
             Pin(options.Cpu);
@@ -218,8 +218,7 @@ internal static partial class CodecComparison
         if (syntax is 57 or 70)
         {
             var codec = new JpegLosslessFrameCodec();
-            var predictor = syntax == 57 ? 2 : 1;
-            return (bytes => codec.EncodeFrame(pixel, bytes, predictor), bytes => codec.DecodeFrame(pixel, bytes));
+            return (bytes => codec.EncodeFrame(pixel, bytes, selectionValue: 1), bytes => codec.DecodeFrame(pixel, bytes));
         }
 
         if (syntax is 80 or 81)
@@ -235,9 +234,13 @@ internal static partial class CodecComparison
         {
             var codec = new Jpeg2000ClassicFrameCodec();
             var irreversible = syntax == 91;
-            var rates = irreversible ? new[] { 16.0 } : null;
+            var rate = irreversible ? 16.0 : 20.0;
+            double[] defaultRates = [1280, 640, 320, 160, 80, 40, 20, 10, 5];
+            var rates = defaultRates.Where(level => level > rate)
+                .Append(rate * pixel.BitsStored / pixel.BitsAllocated);
+            var layerRates = (irreversible ? rates : rates.Append(0)).ToArray();
             return (bytes => codec.EncodeFrame(pixel, bytes, irreversible, 0, Jpeg2000ProgressionOrder.LRCP,
-                        1, rgb, false, rate: 16, layerRates: rates),
+                        layerRates.Length, rgb, false, rate: rate, layerRates: layerRates),
                     bytes => codec.DecodeFrame(pixel, bytes));
         }
 

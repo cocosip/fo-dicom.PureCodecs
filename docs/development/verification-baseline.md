@@ -10,6 +10,41 @@ in `artifacts`, rather than adding dated reports or experiment diaries.
 
 ### DICOM Pixel Data and independent C++ comparison
 
+The Windows x64 benchmark built the port of `radicom-codecs` `26fddef`
+from this repository's `benchmarks/reference/native.cpp`. It used headers,
+OpenJPEG sources, and an existing `Dicom.Native.dll` and import library from
+the local fo-dicom.Codecs checkout at `c390418`. Both frame encoders use
+predictor 1 for Process 14 and SV1 and matching JPEG 2000 quality layers.
+Follow the [benchmark guide](../../benchmarks/README.md) to reproduce the build
+and comparison.
+
+The run covered 113 syntax/frame cases. All 101 encoded output pairs and
+all 214 same-stream decoded pairs matched byte for byte, with zero execution
+errors. Before the fix, both `mono8-tiny` JPEG 2000 encodes differed because
+the managed frame encoder skipped the supplied quality-layer rates on small
+frames. The frame encoder now applies those rates. The public DICOM adapter
+retains its small-frame quality policy. The Release suite passed 1,056 tests.
+For JPEG 2000 Lossy, `mono14` and `mono16-unsigned` exceeded the source
+maximum sample error limit of 58 on both generated streams, at 93 and 327
+respectively. These four source quality failures leave the JPEG 2000 frame
+qualification open.
+[Byte comparison JSONL](../../artifacts/codec-comparison/local-cpp-final-verify/frames.jsonl)
+
+Before the small-frame rate control fix, three timing rounds with the same
+radicom source measured 315 operations at 128 calls per side. The
+screening script reported 243 `ok`, 47 `slow`, 19 `retest`, and 6 `diagnostic`
+rows. Its exit status was 1. Each round reproduced two byte mismatches and
+four source quality failures. A new full timing run is pending for the
+current build.
+[Timing summary](../../artifacts/codec-comparison/radicom-reference-timing/summary.json) ·
+[Run settings and reference hashes](../../artifacts/codec-comparison/radicom-reference-timing/host.json)
+
+### Earlier frame comparison with the standalone driver
+
+The following standalone-driver measurements used predictor 2 for Process
+14 and one quality layer for JPEG 2000. The historical invocations in this
+section and the follow-ups below use the benchmark script from those runs.
+
 On Windows x64, the benchmark covered 113 syntax/frame cases from 22 of the
 24 frozen DICOM fixtures across all 11 non-RLE transfer syntaxes. It uses
 the radicom `compare` transport with one persistent C++ worker over a binary
@@ -67,16 +102,6 @@ compared families. It contains 245 within the screening limits, 47 above
 them, 11 flagged for retest, and 12 diagnostic rows. Follow-up measurements
 can check the same settings and reference executable against the
 [run metadata](../../artifacts/codec-comparison/dec07-frame-baseline/host.json).
-
-Build the independent reference as described in the
-[comparison procedure](codec-performance-validation.md#c-frame-comparison).
-From the repository root:
-
-```powershell
-dotnet build benchmarks/fo-dicom.PureCodecs.Benchmarks -c Release
-$baseline = 'artifacts/codec-comparison/dec07-frame-baseline/host.json'
-.\benchmarks\Invoke-CodecComparison.ps1 -CompareTo $baseline -Output artifacts/codec-comparison/frame-next
-```
 
 ### JPEG Baseline and Extended follow-up
 
