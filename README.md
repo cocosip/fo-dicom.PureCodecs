@@ -104,16 +104,20 @@ The compatibility target is the public behavior of `fo-dicom.Codecs` for complet
 Current Phase 1 exclusions are maintained in the
 [overall design](docs/design/fo-dicom-pure-codecs-design.md) and the
 [JPEG 2000 and HTJ2K design](docs/design/jpeg2000-codec-design.md). Current
-verification results and test commands are recorded in the
-[verification baseline](docs/development/verification-baseline.md).
+codec performance and direct frame-interoperability procedure is maintained
+in the [codec validation runbook](docs/development/codec-performance-validation.md).
 
 ## Native Interoperability Validation
 
-Interoperability against the reference side is part of the xUnit suite. The
-tests use the public C# API of the normally restored `fo-dicom.Codecs` 6.0.0
-NuGet package, carry the `Requires=NativeReference` trait, and run in the
+The `NativeReference` xUnit tests are DICOM integration checks. They use the
+public C# API of the normally restored `fo-dicom.Codecs` 6.0.0 NuGet package,
+carry the `Requires=NativeReference` trait, and run in the
 isolated `NativeReference` collection so the native libraries are never entered
 from two threads at once.
+
+Frame-codec interoperability and performance use direct PureCodecs and C++
+frame-codec calls, as defined in the codec validation runbook. They do not use
+fo-dicom codec or transcoder APIs.
 
 Those tests require Windows. The reference native libraries corrupt the process
 heap on Linux (`free(): invalid pointer`, `malloc(): unaligned tcache chunk`),
@@ -127,11 +131,10 @@ dotnet test fo-dicom.PureCodecs.slnx -c Release -- --filter-trait "Requires=Nati
 
 ## Performance Benchmarks
 
-Use the [benchmark guide](benchmarks/README.md) to build the independent C++
-driver, compare encoded and decoded frame bytes, and run paired timings for
-the 11 non-RLE transfer syntaxes. The [validation specification](docs/development/codec-performance-validation.md#performance-acceptance)
-defines the performance gates. The [verification baseline](docs/development/verification-baseline.md#dicom-pixel-data-and-independent-c-comparison)
-records the current byte comparisons, timings, and open failures.
+Use the single [codec validation runbook](docs/development/codec-performance-validation.md)
+to build the independent C++ driver, compare encoded and decoded frame bytes,
+and run paired timings for the 11 non-RLE transfer syntaxes. It defines the
+performance gates and required per-syntax encode and decode reports.
 
 The managed-codec performance suite measures codec-boundary and
 `DicomTranscoder` encode/decode costs for the bundled RLE, JPEG, JPEG-LS, and

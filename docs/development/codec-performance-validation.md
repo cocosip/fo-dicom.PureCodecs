@@ -1,15 +1,16 @@
 # Codec Performance and Interoperability Validation
 
-This specification defines the evidence needed to accept `fo-dicom.PureCodecs`
-as a DICOM codec replacement for `fo-dicom.Codecs`. The
-[verification baseline](verification-baseline.md) records the repository's
-existing results and regression commands.
+This is the single specification and runbook for codec correctness,
+interoperability, and performance measurements. It defines the evidence needed
+to accept `fo-dicom.PureCodecs` as a DICOM codec replacement for
+`fo-dicom.Codecs`.
 
 ## C++ frame comparison
 
-Run the standalone benchmark project manually when investigating throughput
-or codec behavior. CI/CD builds the main solution and runs the regular tests
-and interoperability checks in the [verification baseline](verification-baseline.md).
+The standalone benchmark compares frame codecs directly. DICOM parsing is used
+only to load the committed fixtures and extract each frame's bytes and layout.
+The timed and compared codec operations call PureCodecs frame codecs and the
+C++ frame driver directly. They do not call fo-dicom codec or transcoder APIs.
 
 The comparison builds the `radicom-codecs` C++ driver from the source under
 `benchmarks/reference` and uses its
@@ -22,9 +23,8 @@ layout. The C++ worker compiles the vendored OpenJPEG sources and calls the
 TurboJPEG, CharLS, and OpenJPH exports from `Dicom.Native.dll`. The matrix
 covers eleven non-RLE syntaxes.
 
-Use the [benchmark runbook](../../benchmarks/README.md) for upstream source
-releases, the Windows x64 builds, the binary comparison commands, and the
-paired timing procedure.
+The build, verification, binary comparison, and paired timing commands are in
+the [runbook](#build-and-run-the-frame-benchmark) below.
 
 Both encoders start from the same extracted raw frame. Both decoders read one
 identical codestream per comparison, taken from either encoder or an existing
@@ -36,8 +36,9 @@ workspace allocation done during the call. Process startup, DICOM parsing,
 frame extraction, destination dataset creation, fragment encapsulation,
 pipe transfer, byte comparison, and one warm-up call are outside both timers.
 
-The baseline uses normal native SIMD dispatch and Windows scheduling for both
-workers, with no CPU affinity. All eleven syntaxes run in the same order in
+The baseline uses normal native SIMD dispatch and operating-system scheduling
+for both workers, with no CPU affinity. The benchmark must not bind either
+worker to a particular CPU. All eleven syntaxes run in the same order in
 each of three rounds, with 128 measured calls per side per operation. C++ goes
 first in round two. The runner disables .NET tiered compilation and checks
 the frozen fixture hashes. `-CompareTo` checks the recorded settings and
@@ -101,29 +102,27 @@ QCD, and COM fields. Record any output differences as qualification failures.
 
 ## Execution Workflow
 
-Current results, failed gates and retained evidence live in the
-[verification baseline](verification-baseline.md). Keep this document as the
-acceptance procedure; update that baseline instead of adding dated reports,
-experiment diaries or implementation plans under `docs`.
+Keep this document as the acceptance procedure and runbook. Store generated
+results, raw rounds, failures, and byte evidence under the run's artifact
+directory. Do not create a second benchmark guide or duplicate procedure.
 
 1. Choose the first stage without complete acceptance evidence, using the
    order below. Fix the case list, settings and limits before measuring.
-2. Build Release and run the [standard regression sequence](verification-baseline.md#standard-verification-sequence).
-3. Freeze the shared corpus and verify its bytes, tags and settings in both
-   workers. The default run includes every applicable case in the per-syntax
+2. Build Release and run the repository's required regression commands from
+   [Native Interoperability Validation](../../README.md#native-interoperability-validation)
+   and [Package Consumer Smoke Validation](../../README.md#package-consumer-smoke-validation).
+3. Freeze the shared corpus and verify its bytes, frame layout and settings for
+   both workers. The default run includes every applicable case in the per-syntax
    selection of the supplied 24-file corpus.
 4. Qualify both encoders and both decoders on each original output. Preserve
-   failed public calls, original frames and metadata. Do not repair an output
+   failed frame-codec calls, original frames and layout. Do not repair an output
    in the comparison path to make it pass.
 5. Measure only qualified operations, serially
    and in alternating order. Use the performance procedure below.
-6. Update the maintained baseline with current results, exact commands,
-   artifact paths, failures and missing coverage. Advance only when every
-   completion criterion passes.
+6. Preserve exact commands, artifact paths, failures and missing coverage with
+   the run evidence. Advance only when every completion criterion passes.
 
-Use the [independent timing rounds](../../benchmarks/README.md#compare-performance)
-for screening and the [performance acceptance procedure](#performance-acceptance)
-for qualification.
+Use the [paired timing procedure](#performance-acceptance) for qualification.
 
 ## Order of Work
 
@@ -142,17 +141,22 @@ The abbreviated UIDs share the prefix `1.2.840.10008.1.2.4`. The
 [Phase 1 design](../design/fo-dicom-pure-codecs-design.md) defines supported
 layouts, parameters, and transfer syntaxes.
 
-## Reference and Public API Boundary
+## Frame Codec Boundary
 
 - Compare the PureCodecs C# frame API against the ported radicom-codecs C++
   frame driver in a separate process. Build the driver from this repository's
   [benchmark source](../../benchmarks/reference/native.cpp).
-- The frame benchmark uses fo-dicom core to read committed fixtures and obtain
-  the native frame layout. For DICOM-level interoperability use the public C#
-  codec APIs from [the verification baseline](verification-baseline.md#standard-verification-sequence).
+- DICOM is a fixture container only. The harness extracts the raw frame or
+  original codestream and its layout, then passes those values to the two
+  frame-codec implementations. Do not route an interoperability encode or
+  decode through `DicomTranscoder`, `IDicomCodec`, or a fo-dicom codec wrapper.
 - The [existing BenchmarkDotNet project](../../benchmarks/fo-dicom.PureCodecs.Benchmarks/CodecBenchmarks.cs)
-  measures the managed implementation. The validation defined here requires
-  paired measurements for the eleven comparison syntaxes, including HTJ2K.
+  measures managed API and transcoder overhead separately. It is not the paired
+  C++ interoperability benchmark and its timings do not replace frame ratios.
+  The paired benchmark covers eleven non-RLE syntaxes. RLE has no C++ worker
+  implementation. Report its PureCodecs encode and decode time from the managed
+  benchmark in milliseconds, and report its exact round-trip result separately.
+  Do not assign RLE a cross-implementation ratio.
 
 ## Corpus and Codec Settings
 
@@ -161,8 +165,9 @@ layouts, parameters, and transfer syntaxes.
   DICOM where available. Cover small and odd dimensions, large images,
   compressible and high-entropy data, grayscale and color, supported sample
   depths and signedness, planar and interleaved layouts, and multi-frame
-  files with distinct frames. Include fragmented frames and offset-table
-  cases supported by fo-dicom. Record any missing required coverage.
+  files with distinct frames. Extract individual frames before passing the
+  pixels to the codec workers. Validate fragment and offset-table behavior in
+  the separate DICOM integration suite. Record any missing required coverage.
 - Record corpus-relative ID, frame index, source transfer syntax, geometry,
   frame count, photometric interpretation, planar configuration, sample
   storage and precision, high bit, signedness, byte order, byte count, and
@@ -185,25 +190,23 @@ layouts, parameters, and transfer syntaxes.
 
 ## Correctness and Interoperability
 
-For each native dataset, run all four encoder-to-decoder combinations between
-PureCodecs and the C++ driver.
+For each eligible raw frame, run all four encoder-to-decoder combinations
+between the direct PureCodecs frame codec and the C++ frame driver. The DICOM
+container is outside these calls.
 
-| Encoded by | Decode with `fo-dicom.PureCodecs` | Decode with C++ driver |
+| Encoded by | Decode with PureCodecs frame codec | Decode with C++ frame driver |
 | --- | --- | --- |
 | `fo-dicom.PureCodecs` | PureCodecs round-trip | C++ decode of PureCodecs stream |
 | C++ driver | PureCodecs decode of C++ stream | C++ round-trip |
 
-1. Encode both sides from the same native Pixel Data. Decode each output with
-   both implementations and also decode existing external streams. Preserve
-   the original frame layout in both directions.
-2. Verify the file and dataset transfer syntax, frame count and order, frame
-   boundaries, geometry, Samples per Pixel, Bits Allocated, Bits Stored,
-   High Bit, Pixel Representation, Photometric Interpretation, Planar
-   Configuration where applicable, and native sample byte length. Assert
-   the expected tag values at each step, including documented color changes,
-   lossy compression history, method and ratio where required, and frame
-   offset tables where present. Hash the complete native Pixel Data and
-   verify DICOM padding separately from meaningful sample bytes.
+1. Encode both sides from the exact same raw pixel bytes and frame layout.
+   Decode each output with both implementations and decode original compressed
+   fixture streams with both implementations. Preserve the original frame
+   layout in both directions.
+2. Confirm the input bytes, width, height, sample count, stored and allocated
+   precision, signedness, and supported color/layout fields are identical for
+   both implementations. Compare meaningful sample bytes separately from any
+   DICOM even-length padding in fixture storage.
 3. Require exact source bytes for each lossless round-trip in the agreed
    native layout. Check original metadata before any comparison-only layout
    normalization. Exercise JPEG lossless with point transform zero for
@@ -215,10 +218,15 @@ PureCodecs and the C++ driver.
    Record maximum absolute error, RMSE, and PSNR per frame and component.
    Use the full declared sample range as the PSNR peak and treat zero MSE as
    exact reconstruction.
-5. Assert that PureCodecs rejects malformed or unsupported input with a
-   managed exception. Verify the process survives and the failed frame has
-   no published output. Include truncated or malformed streams, invalid
-   dimensions or precision, and invalid parameters as applicable.
+5. Assert that the direct PureCodecs frame API rejects malformed or unsupported
+   input with a managed exception. Verify the process survives and the failed
+   frame has no published output. Include truncated streams, invalid dimensions
+   or precision, and invalid parameters as applicable.
+
+DICOM tag, transfer-syntax, encapsulation, fragment, and offset-table behavior
+belongs to separate DICOM integration checks. Those checks may use fo-dicom's
+public APIs, but they are not evidence for the direct C++/PureCodecs frame
+interoperability result or its performance ratio.
 
 ### Pixel Acceptance Limits
 
@@ -231,7 +239,7 @@ inclusive and expressed in stored sample units.
 | --- | ---: | ---: |
 | Lossless profiles | 0 | 0 |
 | JPEG Baseline and Extended, existing fixture profiles | 64 (160 for Extended RGB12) | 0 |
-| JPEG-LS Near-Lossless | Effective `NEAR` (2 in the current fixture profile) | 0 |
+| JPEG-LS Near-Lossless | Effective `NEAR` (3 in the current C++ frame profile) | 0 |
 | JPEG 2000 Lossy, irreversible `Rate = 16` fixture profile | 58 | 0 |
 | HTJ2K Lossy, existing default fixture profile | 8 | 0 |
 
@@ -249,12 +257,13 @@ encoded or same-stream decoded byte equality.
 
 ### Encoded Output Checks
 
-- Compare complete encapsulated Pixel Data, each original frame payload,
-  and each structural codestream. Record lengths, SHA-256, first differing
-  offset, and relevant headers. Check RLE segment offsets, JPEG process and
-  scan headers, JPEG-LS `NEAR` and interleave, and JPEG 2000 or HTJ2K marker
-  fields including SIZ, COD and progression. Verify that the `.202` stream
-  signals RPCL.
+- Compare complete frame codestreams returned by both encoders and the native
+  pixel bytes returned by both decoders. Record lengths, SHA-256, first
+  differing offset, and relevant headers. Check JPEG process and scan headers,
+  JPEG-LS `NEAR` and interleave, and JPEG 2000 or HTJ2K marker fields including
+  SIZ, COD and progression. Verify that the `.202` stream signals RPCL.
+  Encapsulated Pixel Data, fragment, and offset-table comparisons belong to
+  separate DICOM integration checks.
 - Compare the original bytes first. For JPEG 2000 and HTJ2K, locate structural
   EOC with marker parsing and tile-part boundaries. A conforming new DICOM
   frame has zero bytes after EOC for an even codestream length and one zero
@@ -263,15 +272,17 @@ encoded or same-stream decoded byte equality.
   in comment text. Preserve the original bytes for interoperability and timing
   qualification.
 - Require byte-identical original encoded frame payloads from both encoders
-  on the same native Pixel Data and matched effective settings, for every
-  family. Report lengths, hashes and the first differing offset. A difference
-  in headers, comments, entropy coding or alignment still fails binary
+  on the same raw pixel bytes and matched effective settings for every
+  C++-compared syntax. Report lengths, hashes and the first differing offset.
+  A difference in headers, comments, entropy coding or alignment still fails binary
   acceptance; structural explanations do not turn it into a pass.
 - Require byte-identical final native Pixel Data from both decoders on each
   identical original encoded stream, with matching frame boundaries and
   pixel layout. This applies to lossy transfer syntaxes too: same-stream
   decoder disagreement has a zero bound. Lossy source-reconstruction quality
   is checked separately against its fixed error/quality limits.
+- For RLE, which has no C++ reference worker, require exact lossless round trips
+  and byte stability against the saved pre-change PureCodecs output.
 - For a performance-only PureCodecs change, additionally freeze the previous
   managed output and require byte-stable encoded output and exact decoded
   data and tags on the frozen input matrix. Changes to output semantics need
@@ -288,7 +299,7 @@ encoded or same-stream decoded byte equality.
 Successful C++ reference frames must have valid codestream tails. Legacy excess
 bytes are handled by structural EOC parsing in the Pure decoder, as specified
 in the [JPEG 2000 design](../design/jpeg2000-codec-design.md#output-buffers-and-legacy-padding).
-Keep C++ driver failures and their evidence in the maintained baseline.
+Keep C++ driver failures and their evidence with the run artifacts.
 Padding, output capacity, color metadata and lossy rounding are separate checks.
 
 Include 8- and 12-bit stored samples in 16-bit containers, signed sample
@@ -305,8 +316,8 @@ observable behavior on each original case.
   input, exact frame and operation, and C++ driver error. Check the
   generated raw truth or an existing conforming fixture and run the viable
   paths in the four-way matrix. Attribute failure to the reference only when
-  a public API operation and independent structural or pixel evidence support
-  that attribution. Keep a disagreement with insufficient evidence open.
+  a direct frame-codec operation and independent structural or pixel evidence
+  support that attribution. Keep a disagreement with insufficient evidence open.
 - A missing or invalid C++ output prevents a timing ratio for that pair. Record
   the blocked pair and continue collecting results for unaffected cases.
 - Never trim an original DICOM frame, reconstruct its buffers, split a
@@ -316,78 +327,53 @@ observable behavior on each original case.
 
 ## Performance Acceptance
 
-`ratio = PureCodecs wall time per operation / reference wall time per operation`.
-Classic JPEG has a maximum ratio of `1.10`. The remaining compared families
-have a maximum of `1.20` at the
-frame boundary. Apply each limit separately to every required encode and
-decode case. Complete
-the public DICOM correctness and interoperability checks for each family.
+`ratio = PureCodecs wall time per frame operation / C++ reference wall time per
+frame operation`. Report one encode ratio and one decode ratio for each
+transfer syntax and fixture. Do not combine formats or directions into one
+number. Classic JPEG has a maximum ratio of `1.10`. The remaining compared
+families have a maximum of `1.20`. RLE has no C++ comparison and therefore has
+no cross-implementation timing ratio.
 
 | Family | Reference | Maximum encode ratio | Maximum decode ratio |
 | --- | --- | ---: | ---: |
+| RLE | No C++ worker; report managed milliseconds per frame | N/A | N/A |
 | JPEG | libjpeg-turbo and the bundled IJG precision variants | 1.10 | 1.10 |
 | JPEG-LS | CharLS | 1.20 | 1.20 |
 | Classic JPEG 2000 | OpenJPEG | 1.20 | 1.20 |
 | HTJ2K | OpenJPH C++ driver | 1.20 | 1.20 |
 
-After repeated measured optimization attempts (normally at least ten), the
-user permits a temporary per-case timing limit increased in `0.10x` steps,
-for example `1.20x` to `1.30x`. Record the original limit, attempted changes,
-measured evidence and temporary limit for each affected case in the current
-baseline. Do not change the global table or default classifier, waive a
-correctness failure, or describe a temporary-limit result as meeting the
-original target. Raw experiment data belongs in `artifacts`, not new living
-requirements. No historical exception automatically applies to a changed
-corpus or profile.
+Do not raise limits to make an individual run pass. Any approved exception must
+be recorded with the affected case and must not be presented as meeting the
+original limit. Save raw experiment data under `artifacts`.
 
-The C# side of this comparison uses the PureCodecs frame API. The C++ side is
-the checked-in benchmark driver and is timed at the same frame boundary.
+The C# side calls the PureCodecs frame codec API directly. The C++ side calls
+the checked-in benchmark driver's codec implementations in a separate process.
+Neither side calls fo-dicom codec or transcoder APIs during these operations.
 
-1. Qualify inputs and outputs before timing. For encode, use the same
-   preloaded raw data and comparable effective settings. For decode, give
-   both sides the same validated DICOM or frame bytes and verify the input
-   SHA-256. Inspect differing encoder outputs as failed diagnostic cases and include
-   representative external streams. Do not qualify mismatched output for timing. Keep
-   complete datasets for the `DicomTranscoder` timing and use valid equivalent
-   `DicomPixelData` wrappers for the `IDicomCodec` timing.
-2. Measure Release builds on the same idle machine, with Windows x64 and
-   .NET 10 as the initial acceptance environment. Use the same
-   GC settings, fixed power settings, normal release SIMD dispatch,
-   and one synchronous caller. Run one implementation
-   at a time.
-   Record exposed codec worker settings and any remaining threading behavior
-   of the public API. Label other runtime and OS results separately.
-3. Time in-memory operations with readable output on return. Include codec
-   work, allocation, copies, packing, and color conversion performed inside
-   each timed operation. For public API measurements, include transitions,
-   pinning, marshaling, and output handling performed inside the public call.
-   Prepare inputs and fresh destination wrappers outside the timer. At the
-   transcoder boundary, include `DicomTranscoder` construction and in-memory
-   dataset work on both sides.
-   Exclude setup, JIT warm-up, fixture generation, file parsing and I/O,
-   hashing, and validation. Keep outputs alive through the timed operation and
-   use the same output lifetime on both sides.
-4. Collect at least three independent paired process rounds. Warm each case
-   to steady state and use the same measured operation count on both sides,
-   with at least ten operations per round. Warm both workers for each case,
-   then alternate short measurement batches for that case.
-   Reverse the starting side between pairs and independent rounds. Record
-   counts, elapsed time, order, and any explicitly requested CPU affinity. Use the
-   median of per-round times for classic JPEG in both directions. For other
-   families use the operation-weighted mean for encode and the median
-   of the per-round times per operation for decode. Report milliseconds per
-   frame or dataset, throughput, managed bytes allocated, and GC counts.
-   Where available, report peak process working set for both workers.
-5. Retest any initial miss, any ratio within 3% of its limit, and any case
-   whose round-pair ratios straddle the limit or depend on execution order.
-   Run three new pairs, starting in reverse order. Increase operation counts
-   equally for short or noisy cases. Retain slow rounds unless an independently
-   observed event invalidates the pair. Log any invalid pair and its
-   replacement. Recalculate the ratio across all valid rounds and report each
-   series as well. A reproducible miss fails. If the series disagree, leave
-   the timing inconclusive until stable independent rounds resolve it.
-   Profile reproducible misses separately to locate time in the codec
-   algorithm, buffer allocation, copying, and pixel conversion.
+1. Qualify byte and source-quality checks before timing. Encode from identical
+   preloaded raw frame bytes with comparable effective settings. For each decode
+   row, give both implementations the same validated codestream and verify its
+   SHA-256. Do not assign a timing ratio to a failed comparison.
+2. Use Release builds, normal native SIMD dispatch, one synchronous caller,
+   and no CPU affinity. Run both implementations on the same machine and OS
+   during a paired series, but express the gate as a ratio so acceptance is not
+   tied to a CPU model. Record machine details for context only.
+3. Time one in-memory frame codec operation. Include allocation and conversion
+   performed inside the codec call. Exclude process startup, DICOM parsing,
+   frame extraction, pipe transfer, output comparison, and warm-up. The C# API
+   returns a byte array. The C++ driver uses a reusable output buffer created
+   before timing and includes its codec workspace allocations.
+4. Run at least three independent rounds, with 128 calls per implementation
+   per operation by default. Start each round in fresh processes and reverse
+   which implementation runs first in alternating rounds. Use the median of
+   the per-round medians for each syntax, fixture, and operation. Report encode
+   and decode rows separately in milliseconds per call and as the ratio.
+5. The runner marks rows `slow` when over the limit, `retest` when within 3%
+   of the limit or when round results straddle it, and `diagnostic` when source
+   quality failed. Retest borderline rows with three additional reversed-order
+   rounds and equal increased call counts. Retain valid slow rounds. A stable
+   miss fails; conflicting rounds remain inconclusive. Profile stable misses
+   separately.
 
 ## Evidence and Stage Completion
 
@@ -398,11 +384,165 @@ hashes, original and structural byte comparisons, sample and tag checks,
 four-way results, isolated worker logs, host settings, and raw timing rounds.
 Shared reports use corpus IDs and exclude patient metadata and private pixels.
 
-A stage passes when all required correctness and interoperability rows pass,
-all required timings meet their budgets, and the repository's standard
-regression checks pass. Aggregate timing describes the corpus. A required
-case above budget, an unresolved official-package failure, an unmeasured
-case, or an inconclusive case keeps the stage open. Re-run the full affected
-stage after changes to codecs, corpus preparation, or comparison settings.
-Use the [verification baseline](verification-baseline.md) for the existing
-Release build, test, interoperability, and package smoke commands.
+A stage passes when all required correctness and direct frame interoperability
+rows pass, all required per-syntax encode and decode timings meet their budgets,
+and the repository's standard regression checks pass. A required case above
+budget, a byte mismatch, missing result, or inconclusive case keeps the stage
+open. Preserve commands, artifacts, hashes, and failures under the run output
+directory. Re-run the full affected stage after changes to codecs, corpus
+preparation, or comparison settings.
+
+## Build and Run the Frame Benchmark
+
+The checked-in matrix contains 24 DICOM fixture files and 25 frames. The
+selection is filtered independently for each of the eleven C++-comparable
+transfer syntaxes. Therefore, case and operation counts differ by syntax.
+`fixtures.json` records the frozen file hashes, and `frames.jsonl` contains one
+result row per selected fixture, frame, syntax, and operation. Report selected
+frames, encode rows, and decode rows separately for every syntax and direction.
+
+The C++ frame driver covers JPEG Baseline, JPEG Extended, JPEG Lossless Process
+14 and SV1, JPEG-LS Lossless and Near-Lossless, JPEG 2000 Lossless and Lossy,
+and HTJ2K Lossless, Lossless RPCL, and Lossy. RLE is excluded because the
+reference worker has no RLE codec. The packed `YBR_FULL_422` frame is not an
+encode input for this worker. The `ref-jpeg422` fixture remains a decode case.
+Use the fixture guide for the committed files and frame details.
+
+The 24 files contain 25 frames, but not all frames are eligible raw inputs for
+every syntax. The frozen corpus currently selects the following matrix:
+
+| Transfer syntax | Raw frame cases and encode rows | Original compressed fixture decode rows | Total decode rows | Total result rows |
+| --- | ---: | ---: | ---: | ---: |
+| JPEG Baseline Process 1 | 3 | 2 | 8 | 11 |
+| JPEG Extended Process 2/4 | 6 | 1 | 13 | 19 |
+| JPEG Lossless Process 14 | 9 | 1 | 19 | 28 |
+| JPEG Lossless Process 14 SV1 | 9 | 1 | 19 | 28 |
+| JPEG-LS Lossless | 11 | 1 | 23 | 34 |
+| JPEG-LS Near-Lossless | 10 | 1 | 21 | 31 |
+| JPEG 2000 Lossless | 11 | 1 | 23 | 34 |
+| JPEG 2000 Lossy | 10 | 1 | 21 | 31 |
+| HTJ2K Lossless | 11 | 1 | 23 | 34 |
+| HTJ2K Lossless RPCL | 11 | 1 | 23 | 34 |
+| HTJ2K Lossy | 10 | 1 | 21 | 31 |
+| Total | 101 | 12 | 214 | 315 |
+
+Each raw frame produces one encode row and two decode rows, one for each
+encoder's codestream. Each original compressed fixture produces one additional
+decode row. This is why the full matrix has 101 encode rows and 214 decode
+rows. These are the expected row counts for the current frozen corpus and
+selection rules, not claims that every row has passed. The run's
+`frames.jsonl` is authoritative for executed rows. Update this table when the
+fixture hashes or selection rules change.
+
+### Prerequisites and build
+
+Use an x64 Visual Studio Developer PowerShell with MSVC and the Windows SDK,
+and install the .NET 10 SDK. The C++ driver source is
+[`benchmarks/reference/native.cpp`](../../benchmarks/reference/native.cpp).
+It is based on the `radicom-codecs` driver at revision `26fddef`. Build the
+matching x64 `Dicom.Native.dll` and import library in a separate
+`fo-dicom.Codecs` checkout using the upstream
+[reference build instructions](https://github.com/cocosip/radicom-codecs/blob/26fddef554c4e47c2915fa6971de3cb4d8ef1371/docs/development/codec-performance-validation.md#fo-dicomcodecs-reference-build).
+The worker calls native codec exports directly. The managed worker calls the
+PureCodecs frame API directly. The two workers run in separate processes.
+
+Run from the PureCodecs repository root and adjust the reference checkout path:
+
+```powershell
+$foCodecs = 'D:/Code/dotnet-source/fo-dicom.Codecs'
+$nativeDll = Join-Path $foCodecs 'Native/Windows64/build_x64/bin/x64/Release/Dicom.Native/Dicom.Native.dll'
+.\benchmarks\reference\build.ps1 -FoCodecs $foCodecs -NativeDll $nativeDll
+$reference = 'artifacts/benchmarks-native/radicom-native-bench.exe'
+$bench = 'benchmarks/fo-dicom.PureCodecs.Benchmarks'
+dotnet build $bench -c Release
+```
+
+The build compiles the vendored OpenJPEG sources into the worker and stages
+`Dicom.Native.dll` beside it for TurboJPEG, CharLS, and OpenJPH. Keep both files
+together for all rounds. The managed build stages the frozen fixtures beside
+its assembly.
+
+### Binary verification
+
+Run the full byte and source-quality comparison before collecting performance
+results. Use a new output directory for each run:
+
+```powershell
+$verify = 'artifacts/codec-comparison/frame-verify'
+dotnet run -c Release --no-build --project $bench -- --compare-native $reference `
+    --verify-only --output $verify
+```
+
+The runner emits these checks in `frames.jsonl`:
+
+| Operation | Shared input | Compared output |
+| --- | --- | --- |
+| `encode` | One raw frame | Complete codestream bytes from the two encoders, before DICOM fragment alignment |
+| `decode-pure-stream` | PureCodecs encoder output | Native pixel bytes returned by both decoders |
+| `decode-native-stream` | C++ encoder output | Native pixel bytes returned by both decoders |
+| `decode-fixture` | Original compressed fixture frame | Native pixel bytes returned by both decoders |
+
+Each successful row retains `<Name>-<Format>-<Operation>.input`, `.pure`, and
+`.native`. `Binary` contains both lengths, SHA-256 hashes, and
+`Binary.FirstDifference`. A null first difference means equal bytes. A length
+only mismatch reports the end offset of the shorter output. Generated streams
+are also checked against the original pixels. Lossless rows require exact
+source bytes. Lossy rows use the fixed maximum sample error for their profile.
+Byte mismatch, source quality failure, or codec error makes the command fail.
+
+Inspect individual errors and binary mismatches:
+
+```powershell
+$rows = Get-Content (Join-Path $verify 'frames.jsonl') | ConvertFrom-Json
+$rows | Where-Object { $_.Error -or $null -ne $_.Binary.FirstDifference }
+$stem = Join-Path $verify 'mono8-tiny-jpegls_lossless'
+foreach ($operation in 'encode', 'decode-pure-stream', 'decode-native-stream') {
+    fc.exe /b "$stem-$operation.pure" "$stem-$operation.native"
+}
+```
+
+To inspect one fixture and syntax, use a fresh output directory and add
+`--format jpegls_lossless --case mono8-tiny` to the verification command. The
+fixture guide's [`--frame` command](../../benchmarks/fo-dicom.PureCodecs.Benchmarks/ComparisonFixtures/README.md#rebuild-the-selected-fixtures)
+exports the original payload and prints its DICOM pixel layout. Fixture parsing
+and extraction are outside the codec calls being compared.
+
+### Paired performance rounds
+
+Only time rows whose binary and source-quality checks passed. Run at least three
+rounds and 128 calls per side per operation. The runner starts each round in
+fresh processes and reverses which implementation runs first in alternating
+rounds. Do not pass `-Cpu`; official measurements do not set CPU affinity.
+
+```powershell
+$timing = 'artifacts/codec-comparison/frame-timing'
+.\benchmarks\Invoke-CodecComparison.ps1 -Reference $reference -Output $timing
+.\benchmarks\Invoke-CodecComparison.ps1 -Reference $reference `
+    -CompareTo (Join-Path $timing 'host.json') -Output artifacts/codec-comparison/frame-timing-after
+.\benchmarks\Invoke-CodecComparison.ps1 -Reference $reference `
+    -Format jpegls_lossless -Case mono8-tiny -Rounds 3 -Runs 128 `
+    -Output artifacts/codec-comparison/frame-timing-jpegls
+```
+
+The runner checks the frozen fixture hashes before starting. `host.json` keeps
+the run settings and SHA-256 hashes for the reference executable and DLL.
+`-CompareTo` requires those settings and hashes to match a prior run. Machine
+details are recorded as context; they do not change the ratio limit. Never set
+CPU affinity for official measurements.
+
+Match `summary.json` rows by `Format`, `Name`, and `Operation`.
+`PureMedianMs` and `ReferenceMedianMs` are medians of each round's median call
+time. `Ratio` is `PureMedianMs / ReferenceMedianMs`. A ratio of `1.0x` means the
+times are equal. For example, `0.9x` means PureCodecs used 90% of the reference
+time, and `1.2x` means it used 120%. Report each transfer syntax's encode and
+decode rows separately. `failures.txt` contains byte and execution failures;
+`source-quality.txt` contains lossy source-error failures. `slow`, `retest`, and
+`diagnostic` rows are not accepted until resolved by the procedure above.
+
+The required report states, for every transfer syntax and direction, the
+selected cases, compared cases, exact encoded or decoded matches, cases within
+the ratio limit, and worst ratio. Identify every failure by fixture, operation,
+and first differing byte. Count missing outputs as failed comparisons. State
+RLE's managed encode/decode milliseconds and PureCodecs round-trip result
+separately, and mark its C++ ratio as unavailable. Run the managed suite with
+the commands in the root [README](../../README.md#performance-benchmarks).

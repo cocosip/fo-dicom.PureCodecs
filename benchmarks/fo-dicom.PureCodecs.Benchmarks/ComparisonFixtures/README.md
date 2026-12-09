@@ -58,7 +58,6 @@ Update this manifest explicitly when the agreed corpus changes.
 Monochrome uses no interleaving and interleaved RGB uses sample interleaving
 on both sides. Each API call processes one frame.
 
-The [maintained verification baseline](../../../docs/development/verification-baseline.md)
-records current exact encoded-byte and same-stream decoder comparisons. The
-[benchmark runbook](../../README.md) gives the build, byte comparison, and
-paired timing commands.
+The [codec validation runbook](../../../docs/development/codec-performance-validation.md)
+defines the frame comparisons and gives the build, byte comparison, and paired
+timing commands.

@@ -314,5 +314,6 @@ Known limitations:
   matrix for Process 1, Process 2/4, Process 14, and Process 14 SV1, with exact
   decoded output for lossless syntaxes and source-error checks for lossy syntaxes.
   All 16 selected JPEG benchmark profiles pass exact encoded-byte and same-stream
-  Pixel Data comparison. Performance status and remaining coverage are recorded in the
-  [verification baseline](../development/verification-baseline.md#current-results).
+  Pixel Data comparison. Follow the
+  [codec validation runbook](../development/codec-performance-validation.md)
+  for performance status and remaining coverage.

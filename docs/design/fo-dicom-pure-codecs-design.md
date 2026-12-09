@@ -14,8 +14,8 @@ agreed direction changes.
 
 Development must use this document together with the documents below:
 
-- `docs/development/verification-baseline.md`: current verification results and
-  the commands that reproduce them.
+- `docs/development/codec-performance-validation.md`: codec correctness,
+  direct frame interoperability, performance acceptance, and reproduction commands.
 - `docs/design/codec-entry-design.md`: package entry point, `PureTranscoderManager`, registration, public codec types, and shared utilities.
 - `docs/design/rle-codec-design.md`: RLE Lossless encode/decode design.
 - `docs/design/jpeg-codec-design.md`: JPEG Process 1, Process 2/4, Process 14, and Process 14 SV1 design.

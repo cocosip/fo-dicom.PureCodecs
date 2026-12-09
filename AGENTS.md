@@ -8,13 +8,9 @@ The authoritative design is:
 
 - `docs/design/fo-dicom-pure-codecs-design.md`
 
-The current verification baseline and reproducible test commands are:
-
-- `docs/development/verification-baseline.md`
-
-For codec performance work, follow the
-[codec performance and interoperability workflow](docs/development/codec-performance-validation.md#execution-workflow).
-Start at the first stage without complete acceptance evidence.
+The single codec performance, interoperability, and benchmark runbook is
+`docs/development/codec-performance-validation.md`. Follow its workflow and
+start at the first stage without complete acceptance evidence.
 
 Focused design documents:
 
@@ -41,7 +37,8 @@ Future implementation work must follow that document unless the user explicitly 
 ## Reference Dependency Boundary
 
 - For manual frame-level binary comparisons and performance measurements,
-  follow [the benchmark runbook](benchmarks/README.md). The standalone
+  follow [the benchmark runbook](docs/development/codec-performance-validation.md).
+  The standalone
   C++ worker under `benchmarks/reference` may compile and link the documented
   upstream sources and load the matching native libraries. Run it in a
   separate process from the managed benchmark. Keep the worker and its native
@@ -49,10 +46,10 @@ Future implementation work must follow that document unless the user explicitly 
 - Outside that benchmark worker, use C/C++ implementations for research only.
   Do not copy, translate, compile, link, directly load, or directly call them
   from production code, tests, or tools.
-- DICOM-level interoperability, encapsulated Pixel Data comparison, and
-  reference fixture generation use the public C# APIs of the `fo-dicom` and
-  `fo-dicom.Codecs` NuGet packages, including native assets used internally
-  by the latter.
+- Frame-codec interoperability compares raw pixel bytes and codestreams by
+  calling PureCodecs and the standalone C++ worker directly. It must not use
+  fo-dicom codec or transcoder APIs. DICOM integration behavior, including
+  encapsulation and tags, is a separate check through public fo-dicom APIs.
 - Managed reference projects must use normal NuGet `PackageReference`. Do not use
   assembly `Reference`/`HintPath`, copy or replace `fo-dicom.Codecs.dll`, or add
   a `ProjectReference`/source link to a local `fo-dicom` or
@@ -145,13 +142,14 @@ Important files:
 
 ## Verification
 
-After every codec change, run the [benchmark comparison](benchmarks/README.md)
+After every codec change, follow the [benchmark comparison workflow](docs/development/codec-performance-validation.md)
 on the frozen corpus for every affected transfer syntax, in both directions.
 Compare complete encoded frames from identical input pixels and settings.
 Decode each encoder's stream and the original compressed fixtures with both
 decoders and compare the native pixel bytes exactly, including lossy syntaxes.
-Use the public API comparison for RLE. For performance-only changes, also
-compare both outputs against the saved pre-change outputs.
+Report RLE as a PureCodecs-only round trip because the C++ worker does not
+implement RLE. For performance-only changes, also compare both outputs against
+the saved pre-change outputs.
 
 Report encode and decode timings and exact-match counts separately for each
 syntax. Include the evidence path and identify any mismatch by fixture,
@@ -166,8 +164,8 @@ with stronger validation:
 - Required DICOM tag checks after compression.
 - Managed exception checks for invalid input.
 
-The recorded results and the commands that reproduce them are in
-`docs/development/verification-baseline.md`.
+The codec benchmark commands, comparison requirements, and performance limits
+are maintained in `docs/development/codec-performance-validation.md`.
 
 ## .NET Commands
 

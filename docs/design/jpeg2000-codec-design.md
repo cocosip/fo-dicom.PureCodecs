@@ -8,9 +8,9 @@ HTJ2K alignment documents.
 
 The family is implemented in pure C#. Classic JPEG 2000 and all three HTJ2K
 codec paths are implemented and pass the normally restored public
-`fo-dicom.Codecs` complete-dataset interoperability matrix in both directions.
-Current results and commands are recorded in the
-[verification baseline](../development/verification-baseline.md).
+`fo-dicom.Codecs` complete-dataset integration matrix in both directions.
+Frame-level C++ interoperability and performance procedures are recorded in the
+[codec validation runbook](../development/codec-performance-validation.md).
 
 ## Scope
 
@@ -160,8 +160,8 @@ a complete NuGet package through its public API, under the reference boundary.
 
 ## Recorded Verification
 
-Current cross-codec results, failures and reproducible commands are maintained
-in the [verification baseline](../development/verification-baseline.md).
+Use the [codec validation runbook](../development/codec-performance-validation.md)
+for cross-codec frame results, failures, and reproducible commands.
 Lossless comparisons require exact source bytes. Every syntax requires exact
 encoded and same-stream decoded bytes; lossy source reconstruction additionally
 uses fixed quality/error limits. Failed public calls or
@@ -171,7 +171,7 @@ metadata/sample disagreements remain failures, independent of valid padding.
 
 Do not create a second JPEG 2000 design, alignment handoff, or progress log.
 Keep enduring design facts here and record current cross-codec verification
-results in the [verification baseline](../development/verification-baseline.md).
+results in the [codec validation runbook](../development/codec-performance-validation.md).
 Historical benchmark measurements and resolved tool-compression investigations
 are intentionally not retained as living requirements. Start future performance
 work only from a new measured hotspot.
