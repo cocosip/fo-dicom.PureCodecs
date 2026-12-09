@@ -70,7 +70,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private readonly uint[] _contexts;
         private int _position;
         private uint _a;
-        private uint _c;
+        private ulong _c;
         private int _ct;
 
         public Jpeg2000StandardMqDecoder(byte[] data, int contextCount)
@@ -85,7 +85,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             _data[_data.Length - 1] = 0xFF;
             _contexts = new uint[contextCount];
             ResetContexts();
-            _c = (uint)_data[0] << 16;
+            _c = (ulong)_data[0] << 48;
             ByteIn();
             _c <<= 7;
             _ct -= 7;
@@ -113,9 +113,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var a = _a - qe;
             var mps = (int)(state >> 31);
             bool lps;
-            if ((_c >> 16) >= qe)
+            var threshold = (ulong)qe << 48;
+            if (_c >= threshold)
             {
-                _c -= qe << 16;
+                _c -= threshold;
                 if (a >= 0x8000)
                 {
                     _a = a;
@@ -154,27 +155,42 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private void ByteIn()
         {
+            var position = _position;
             var next = _data[_position + 1];
-            if (_data[_position] == 0xFF)
+            if (_data[position] == 0xFF)
             {
                 if (next > 0x8F)
                 {
-                    _c += 0xFF00;
+                    _c += 0xFFUL << 40;
                     _ct = 8;
                 }
                 else
                 {
                     _position++;
-                    _c += (uint)next << 9;
+                    _c += (ulong)next << 41;
                     _ct = 7;
                 }
+
+                return;
             }
-            else
+
+            // A four-byte refill can only consume bytes that need no bit stuffing.
+            if (position < _data.Length - 4)
             {
-                _position++;
-                _c += (uint)next << 8;
-                _ct = 8;
+                var word = ((uint)next << 24) | ((uint)_data[position + 2] << 16)
+                    | ((uint)_data[position + 3] << 8) | _data[position + 4];
+                if ((unchecked(~word - 0x01010101u) & word & 0x80808080u) == 0)
+                {
+                    _position += 4;
+                    _c += (ulong)word << 16;
+                    _ct = 32;
+                    return;
+                }
             }
+
+            _position++;
+            _c += (ulong)next << 40;
+            _ct = 8;
         }
     }
 }

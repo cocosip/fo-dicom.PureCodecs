@@ -155,26 +155,28 @@ public sealed class Jpeg2000HtCodingTests
         Assert.Equal(coefficients, UnscaleOpenJphReversibleCodeBlock(decoded.Coefficients, kMax));
     }
 
-    [Fact]
-    public void Ht_standard_cleanup_round_trips_odd_width_multiline_block()
+    [Theory]
+    [InlineData(4)]
+    [InlineData(7)]
+    public void Ht_standard_cleanup_round_trips_odd_width_multiline_block(int height)
     {
         const int kMax = 9;
-        var coefficients = new[]
+        const int width = 5;
+        var coefficients = new int[width * height];
+        for (var y = 0; y < height; y++)
         {
-            0, 0, 0, 0, 15,
-            0, 0, 0, 0, 7,
-            0, 0, 0, 0, 13,
-            0, 0, 0, 0, 6
-        };
+            coefficients[y * width + width - 1] = 15 - y;
+        }
+
         var scaled = ScaleForOpenJphReversibleCodeBlock(coefficients, kMax);
         var cleanupPass = Jpeg2000HtCodeBlockEncoder.EncodeStandardCleanupPass(
-            new Jpeg2000ClassicCodeBlock(5, 4, scaled),
+            new Jpeg2000ClassicCodeBlock(width, height, scaled),
             missingMostSignificantBits: kMax - 1);
 
         var decoded = Jpeg2000HtCodeBlockDecoder.DecodeStandardCleanupPass(
             cleanupPass,
-            width: 5,
-            height: 4,
+            width,
+            height,
             missingMostSignificantBits: kMax - 1);
 
         Assert.Equal(coefficients, UnscaleOpenJphReversibleCodeBlock(decoded.Coefficients, kMax));

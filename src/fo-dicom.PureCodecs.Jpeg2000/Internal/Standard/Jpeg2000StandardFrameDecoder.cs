@@ -556,7 +556,22 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private static int[] UnscaleOpenJphReversibleCodeBlock(int[] coefficients, int kMax)
         {
             var shift = 31 - kMax;
-            for (var i = 0; i < coefficients.Length; i++)
+            var i = 0;
+            if (shift >= 7 && shift < 31 && Vector.IsHardwareAccelerated)
+            {
+                // Mask discarded bits first: the surviving 24 bits fit exactly in a float.
+                var mask = new Vector<int>(int.MaxValue & (-1 << shift));
+                var scale = new Vector<float>(1.0f / (1 << shift));
+                for (; i <= coefficients.Length - Vector<int>.Count; i += Vector<int>.Count)
+                {
+                    var values = new Vector<int>(coefficients, i);
+                    var signs = Vector.LessThan(values, Vector<int>.Zero);
+                    var magnitudes = Vector.ConvertToInt32(Vector.ConvertToSingle(values & mask) * scale);
+                    ((magnitudes ^ signs) - signs).CopyTo(coefficients, i);
+                }
+            }
+
+            for (; i < coefficients.Length; i++)
             {
                 var value = coefficients[i];
                 var magnitude = (value & int.MaxValue) >> shift;

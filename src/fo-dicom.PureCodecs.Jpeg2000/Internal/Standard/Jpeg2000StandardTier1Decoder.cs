@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 {
@@ -242,11 +243,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         {
             var mq = Mq;
             var flags = _flags;
+            var width = _width;
             for (var y = 0; y < _height; y += 4)
             {
                 var rows = Math.Min(4, _height - y);
                 var first = ((y / 4) + 1) * _stride + 1;
-                for (var x = 0; x < _width; x++)
+                for (var x = 0; x < width; x++)
                 {
                     var index = first + x;
                     var column = flags[index];
@@ -255,23 +257,27 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         continue;
                     }
 
-                    for (var row = 0; row < rows; row++)
-                    {
-                        var window = (column >> (3 * row)) & Neighborhood;
-                        if (window == 0 || (window & Center) != 0)
-                        {
-                            continue;
-                        }
-
-                        column |= 1u << (VisitedShift + row);
-                        if ((raw ? Raw.ReadBit() : mq.Decode(_zeroCoding[window])) != 0)
-                        {
-                            SetSignificant(ref column, index, row, (y + row) * _width + x, raw);
-                        }
-                    }
+                    var offset = y * width + x;
+                    Propagate(ref column, index, offset, 0, mq, raw);
+                    if (rows > 1) { Propagate(ref column, index, offset + width, 1, mq, raw); }
+                    if (rows > 2) { Propagate(ref column, index, offset + 2 * width, 2, mq, raw); }
+                    if (rows > 3) { Propagate(ref column, index, offset + 3 * width, 3, mq, raw); }
 
                     flags[index] = column;
                 }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void Propagate(ref uint column, int index, int offset, int row, Jpeg2000StandardMqDecoder mq, bool raw)
+        {
+            var window = (column >> (3 * row)) & Neighborhood;
+            if (window == 0 || (window & Center) != 0) { return; }
+
+            column |= 1u << (VisitedShift + row);
+            if ((raw ? Raw.ReadBit() : mq.Decode(_zeroCoding[window])) != 0)
+            {
+                SetSignificant(ref column, index, row, offset, raw);
             }
         }
 
@@ -279,13 +285,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         {
             var mq = Mq;
             var flags = _flags;
-            var data = _data;
+            var width = _width;
             var half = (1 << _bitPlane) >> 1;
             for (var y = 0; y < _height; y += 4)
             {
                 var rows = Math.Min(4, _height - y);
                 var first = ((y / 4) + 1) * _stride + 1;
-                for (var x = 0; x < _width; x++)
+                for (var x = 0; x < width; x++)
                 {
                     var index = first + x;
                     var column = flags[index];
@@ -294,26 +300,44 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         continue;
                     }
 
-                    for (var row = 0; row < rows; row++)
+                    var offset = y * width + x;
+                    const uint refinementMask = AllCenters | (15u << RefinedShift) | (15u << VisitedShift);
+                    if (!raw && rows == 4 && (column & refinementMask) == (AllCenters | (15u << RefinedShift)))
                     {
-                        var window = (column >> (3 * row)) & Neighborhood;
-                        if ((window & Center) == 0 || (column & (1u << (VisitedShift + row))) != 0)
-                        {
-                            continue;
-                        }
-
-                        var refined = 1u << (RefinedShift + row);
-                        var context = (column & refined) != 0 ? 16 : window == Center ? 14 : 15;
-                        var bit = raw ? Raw.ReadBit() : mq.Decode(context);
-                        var offset = (y + row) * _width + x;
-                        var value = data[offset];
-                        data[offset] = value + (((value < 0) == (bit == 1)) ? -half : half);
-                        column |= refined;
+                        ApplyRefinement(offset, mq.Decode(16), half);
+                        ApplyRefinement(offset + width, mq.Decode(16), half);
+                        ApplyRefinement(offset + 2 * width, mq.Decode(16), half);
+                        ApplyRefinement(offset + 3 * width, mq.Decode(16), half);
+                        continue;
                     }
+
+                    Refine(ref column, offset, 0, mq, raw, half);
+                    if (rows > 1) { Refine(ref column, offset + width, 1, mq, raw, half); }
+                    if (rows > 2) { Refine(ref column, offset + 2 * width, 2, mq, raw, half); }
+                    if (rows > 3) { Refine(ref column, offset + 3 * width, 3, mq, raw, half); }
 
                     flags[index] = column;
                 }
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void Refine(ref uint column, int offset, int row, Jpeg2000StandardMqDecoder mq, bool raw, int half)
+        {
+            var window = (column >> (3 * row)) & Neighborhood;
+            if ((window & Center) == 0 || (column & (1u << (VisitedShift + row))) != 0) { return; }
+
+            var refined = 1u << (RefinedShift + row);
+            var context = (column & refined) != 0 ? 16 : window == Center ? 14 : 15;
+            ApplyRefinement(offset, raw ? Raw.ReadBit() : mq.Decode(context), half);
+            column |= refined;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void ApplyRefinement(int offset, int bit, int half)
+        {
+            var value = _data[offset];
+            _data[offset] = value + (((value < 0) == (bit == 1)) ? -half : half);
         }
 
         private void DecodeCleanup()

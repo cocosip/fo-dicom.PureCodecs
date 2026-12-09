@@ -4,8 +4,14 @@ using System.Runtime.CompilerServices;
 
 namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 {
-    internal static class Jpeg2000HtStandardCleanupPassEncoder
+    internal sealed class Jpeg2000HtStandardCleanupPassEncoder
     {
+        private readonly MelWriter _mel = new MelWriter();
+        private readonly ReverseVlcWriter _vlc = new ReverseVlcWriter();
+        private readonly MagSgnWriter _magSgn = new MagSgnWriter();
+        private int[] _exponents = Array.Empty<int>();
+        private int[] _contexts = Array.Empty<int>();
+
         public static byte[] Encode(Jpeg2000ClassicCodeBlock block, int missingMostSignificantBits)
         {
             if (block == null)
@@ -17,6 +23,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         }
 
         public static byte[] Encode(int[] coefficients, int width, int height, int missingMostSignificantBits)
+        {
+            return new Jpeg2000HtStandardCleanupPassEncoder().EncodeBlock(coefficients, width, height, missingMostSignificantBits);
+        }
+
+        public byte[] EncodeBlock(int[] coefficients, int width, int height, int missingMostSignificantBits)
         {
             if (coefficients == null)
             {
@@ -34,18 +45,27 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 throw Jpeg2000Binary.CreateException("HTJ2K cleanup pass requires a positive CUP bit-plane.");
             }
 
-            var mel = new MelWriter();
-            var vlc = new ReverseVlcWriter();
-            var ms = new MagSgnWriter();
+            _mel.Reset();
+            _vlc.Reset();
+            _magSgn.Reset();
+            var scratchLength = ((width + 1) / 2) + 2;
+            if (_exponents.Length < scratchLength)
+            {
+                _exponents = new int[scratchLength];
+                _contexts = new int[scratchLength];
+            }
+            else
+            {
+                Array.Clear(_exponents, 0, scratchLength);
+                Array.Clear(_contexts, 0, scratchLength);
+            }
 
-            var eValues = new int[((width + 1) / 2) + 2];
-            var contextValues = new int[((width + 1) / 2) + 2];
-            EncodeInitialQuadRow(coefficients, width, height, bitPlane, eValues, contextValues, mel, vlc, ms);
-            EncodeNonInitialQuadRows(coefficients, width, height, bitPlane, eValues, contextValues, mel, vlc, ms);
+            EncodeInitialQuadRow(coefficients, width, height, bitPlane, _exponents, _contexts, _mel, _vlc, _magSgn);
+            EncodeNonInitialQuadRows(coefficients, width, height, bitPlane, _exponents, _contexts, _mel, _vlc, _magSgn);
 
-            mel.TerminateWith(vlc);
-            ms.Terminate();
-            return Assemble(ms.Bytes, mel.Bytes, vlc);
+            _mel.TerminateWith(_vlc);
+            _magSgn.Terminate();
+            return Assemble(_magSgn.Bytes, _mel.Bytes, _vlc);
         }
 
         private static void EncodeInitialQuadRow(
@@ -128,7 +148,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 {
                     var first = ReadQuad(coefficients, width, height, x, y, bitPlane, maxE, out var uQ0);
                     var tuple0 = LookupVlc(initial: false, context0, first.Rho, first.Eps);
-                    vlc.Encode(tuple0.Codeword, tuple0.CodewordLength);
+                    var codeword = tuple0.Codeword;
+                    var codewordLength = tuple0.CodewordLength;
                     if (context0 == 0)
                     {
                         mel.Encode(first.Rho != 0);
@@ -151,7 +172,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         second = ReadQuad(coefficients, width, height, x + 2, y, bitPlane, maxE, out uQ1);
                         context1 |= ((first.Rho & 4) >> 1) | ((first.Rho & 8) >> 2);
                         var tuple1 = LookupVlc(initial: false, context1, second.Rho, second.Eps);
-                        vlc.Encode(tuple1.Codeword, tuple1.CodewordLength);
+                        codeword |= tuple1.Codeword << codewordLength;
+                        codewordLength += tuple1.CodewordLength;
                         if (context1 == 0)
                         {
                             mel.Encode(second.Rho != 0);
@@ -168,6 +190,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         contextValues[contextIndex] = (second.Rho & 8) >> 3;
                     }
 
+                    vlc.Encode(codeword, codewordLength);
                     WriteUvlc(vlc, uQ0, uQ1);
                     context0 |= ((second.Rho & 4) >> 1) | ((second.Rho & 8) >> 2);
                 }
@@ -208,25 +231,28 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         {
             var sample = unchecked((uint)coefficient);
             var magnitude = ((sample + sample) >> bitPlane) & ~1u;
-            if (magnitude == 0)
-            {
-                magSgn = 0;
-                return 0;
-            }
-
-            magSgn = magnitude - 2 + (sample >> 31);
-            return 32 - Jpeg2000BitPlaneMath.CountLeadingZeros(magnitude - 1);
+            // Only significant samples use MagSgn. The half-step gives zero an exponent
+            // of -1 and keeps every positive magnitude in the same bin as magnitude - 1.
+            magSgn = unchecked(magnitude - 2 + (sample >> 31));
+            var bits = (ulong)BitConverter.DoubleToInt64Bits(magnitude - 0.5);
+            return (int)((bits >> 52) & 0x7FF) - 1022;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void WriteMagSgn(MagSgnWriter writer, in QuadInfo quad, VlcTuple tuple)
         {
-            if (quad.Rho == 15 && quad.U <= 8)
+            if (quad.Rho == 0)
             {
-                var n0 = quad.U - (tuple.Embedding & 1);
-                var n1 = quad.U - ((tuple.Embedding >> 1) & 1);
-                var n2 = quad.U - ((tuple.Embedding >> 2) & 1);
-                var n3 = quad.U - ((tuple.Embedding >> 3) & 1);
+                return;
+            }
+
+            if (quad.U <= 8)
+            {
+                var lengths = ShortMagSgnLengths[(quad.U << 8) | (quad.Rho << 4) | tuple.Embedding];
+                var n0 = lengths & 15;
+                var n1 = (lengths >> 4) & 15;
+                var n2 = (lengths >> 8) & 15;
+                var n3 = lengths >> 12;
                 var bits = (quad.MagSgn0 & ((1u << n0) - 1))
                     | ((quad.MagSgn1 & ((1u << n1) - 1)) << n0)
                     | ((quad.MagSgn2 & ((1u << n2) - 1)) << (n0 + n1))
@@ -254,6 +280,34 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             {
                 writer.Encode(quad.MagSgn3, quad.U - ((tuple.Embedding >> 3) & 1));
             }
+        }
+
+        private static readonly ushort[] ShortMagSgnLengths = CreateShortMagSgnLengths();
+
+        private static ushort[] CreateShortMagSgnLengths()
+        {
+            var lengths = new ushort[9 * 256];
+            for (var u = 1; u <= 8; u++)
+            {
+                for (var rho = 1; rho < 16; rho++)
+                {
+                    for (var embedding = 0; embedding < 16; embedding++)
+                    {
+                        var packed = 0;
+                        for (var sample = 0; sample < 4; sample++)
+                        {
+                            if ((rho & (1 << sample)) != 0)
+                            {
+                                packed |= (u - ((embedding >> sample) & 1)) << (4 * sample);
+                            }
+                        }
+
+                        lengths[(u << 8) | (rho << 4) | embedding] = (ushort)packed;
+                    }
+                }
+            }
+
+            return lengths;
         }
 
         private static void WriteInitialUvlc(ReverseVlcWriter writer, int uQ0, int uQ1)
@@ -444,11 +498,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         {
             private static readonly int[] Exponents = { 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5 };
             private readonly List<byte> _bytes = new List<byte>();
-            private int _remainingBits = 8;
+            private int _remainingBits;
             private int _tmp;
             private int _run;
             private int _k;
-            private int _threshold = 1;
+            private int _threshold;
+
+            public void Reset()
+            {
+                _bytes.Clear();
+                _remainingBits = 8;
+                _tmp = 0;
+                _run = 0;
+                _k = 0;
+                _threshold = 1;
+            }
 
             public void Encode(bool bit)
             {
@@ -525,10 +589,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         private sealed class ReverseVlcWriter
         {
             private readonly List<byte> _tail = new List<byte>();
-            private bool _lastGreaterThan8F = true;
+            private bool _lastGreaterThan8F;
 
-            public ReverseVlcWriter()
+            public void Reset()
             {
+                _tail.Clear();
+                _lastGreaterThan8F = true;
                 Tmp = 0xF;
                 UsedBits = 4;
             }
@@ -581,9 +647,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         private sealed class MagSgnWriter
         {
             private readonly List<byte> _bytes = new List<byte>();
-            private int _maxBits = 8;
+            private int _maxBits;
             private int _usedBits;
             private uint _tmp;
+
+            public void Reset()
+            {
+                _bytes.Clear();
+                _maxBits = 8;
+                _usedBits = 0;
+                _tmp = 0;
+            }
 
             public void Encode(uint codeword, int codewordLength)
             {

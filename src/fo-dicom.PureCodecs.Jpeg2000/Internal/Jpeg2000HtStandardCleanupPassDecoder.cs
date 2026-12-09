@@ -61,10 +61,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 throw Jpeg2000Binary.CreateException("HTJ2K cleanup pass requires a positive CUP bit-plane.");
             }
 
-            var sstr = ((width + 2) + 7) & ~7;
-            var scratch = RentScratch(sstr * (((height + 1) / 2) + 1));
-            DecodeMelVlc(cleanupPass, width, height, lcup, scup, sstr, scratch);
-            var coefficients = DecodeMagSgn(cleanupPass, width, height, lcup, scup, sstr, scratch, p, missingMostSignificantBits + 2);
+            // Reserve the end marker after the final pair of quads, even on odd widths.
+            var sstr = (((width + 3) & ~3) + 2 + 7) & ~7;
+            var keepSignificance = passCount > 1;
+            var scratch = RentScratch(sstr * (keepSignificance ? (height + 1) / 2 : 2));
+            var coefficients = new int[width * height];
+            DecodeCleanupRows(cleanupPass, width, height, lcup, scup, sstr, scratch, keepSignificance,
+                p, missingMostSignificantBits + 2, coefficients);
             if (passCount > 1)
             {
                 DecodeRefinementPasses(cleanupPass, refinementPasses, passCount, coefficients, width, height, p, sstr, scratch);
@@ -83,7 +86,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 return scratch;
             }
 
-            System.Array.Clear(scratch, 0, length);
+            // Each cleanup row writes every entry it and the next row can read.
             return scratch;
         }
 
@@ -375,10 +378,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
         }
 
-        private static void DecodeMelVlc(byte[] cleanupPass, int width, int height, int lcup, int scup, int sstr, ushort[] scratch)
+        private static void DecodeCleanupRows(
+            byte[] cleanupPass, int width, int height, int lcup, int scup, int sstr, ushort[] scratch,
+            bool keepSignificance, int bitPlane, int mmsbp2, int[] coefficients)
         {
             var mel = new HtMelSegmentReader(cleanupPass, lcup, scup);
             var vlc = new HtReverseSegmentReader(cleanupPass, lcup, scup);
+            var magSgn = new HtForwardSegmentReader(cleanupPass, lcup - scup, 0xFF);
+            var vScratch = new uint[width + 4];
             var run = mel.GetRun();
             var context = 0u;
             var sp = 0;
@@ -469,15 +476,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
             scratch[sp] = 0;
             scratch[sp + 1] = 0;
+            DecodeMagSgnRow(magSgn, coefficients, width, height, 0, scratch, vScratch, 0, bitPlane, mmsbp2, initial: true);
 
+            var rowStart = 0;
             for (var y = 2; y < height; y += 2)
             {
+                var previousRow = rowStart;
+                rowStart = keepSignificance ? previousRow + sstr : sstr - previousRow;
+                var previousOffset = previousRow - rowStart;
                 context = 0;
-                sp = (y >> 1) * sstr;
+                sp = rowStart;
                 for (var x = 0; x < width; sp += 4)
                 {
-                    context |= ((uint)(scratch[sp - sstr] & 0xA0) << 2);
-                    context |= ((uint)(scratch[sp + 2 - sstr] & 0x20) << 4);
+                    var above = sp + previousOffset;
+                    context |= ((uint)(scratch[above] & 0xA0) << 2);
+                    context |= ((uint)(scratch[above + 2] & 0x20) << 4);
 
                     var vlcValue = vlc.Fetch();
                     var t0 = Jpeg2000HtStandardTables.VlcTable1[context + (vlcValue & 0x7F)];
@@ -494,9 +507,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     scratch[sp] = t0;
                     x += 2;
                     context = ((uint)(t0 & 0x40) << 2) | ((uint)(t0 & 0x80) << 1);
-                    context |= (uint)(scratch[sp - sstr] & 0x80);
-                    context |= ((uint)(scratch[sp + 2 - sstr] & 0xA0) << 2);
-                    context |= ((uint)(scratch[sp + 4 - sstr] & 0x20) << 4);
+                    context |= (uint)(scratch[above] & 0x80);
+                    context |= ((uint)(scratch[above + 2] & 0xA0) << 2);
+                    context |= ((uint)(scratch[above + 4] & 0x20) << 4);
                     vlcValue = vlc.Advance(t0 & 0x7u);
 
                     ushort t1 = 0;
@@ -515,7 +528,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     scratch[sp + 2] = t1;
                     x += 2;
                     context = ((uint)(t1 & 0x40) << 2) | ((uint)(t1 & 0x80) << 1);
-                    context |= (uint)(scratch[sp + 2 - sstr] & 0x80);
+                    context |= (uint)(scratch[above + 2] & 0x80);
                     vlcValue = vlc.Advance(t1 & 0x7u);
 
                     var uvlcMode = ((uint)(t0 & 0x8) << 3) | ((uint)(t1 & 0x8) << 4);
@@ -555,22 +568,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
                 scratch[sp] = 0;
                 scratch[sp + 1] = 0;
+                DecodeMagSgnRow(magSgn, coefficients, width, height, rowStart, scratch, vScratch, y, bitPlane, mmsbp2, initial: false);
             }
-        }
-
-        private static int[] DecodeMagSgn(byte[] cleanupPass, int width, int height, int lcup, int scup, int sstr, ushort[] scratch, int bitPlane, int mmsbp2)
-        {
-            var reader = new HtForwardSegmentReader(cleanupPass, lcup - scup, 0xFF);
-            var coefficients = new int[width * height];
-            var vScratch = new uint[width + 4];
-            DecodeMagSgnRow(reader, coefficients, width, height, sstr, scratch, vScratch, y: 0, bitPlane, mmsbp2, initial: true);
-
-            for (var y = 2; y < height; y += 2)
-            {
-                DecodeMagSgnRow(reader, coefficients, width, height, sstr, scratch, vScratch, y, bitPlane, mmsbp2, initial: false);
-            }
-
-            return coefficients;
         }
 
         private static void DecodeMagSgnRow(
@@ -578,7 +577,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             int[] coefficients,
             int width,
             int height,
-            int sstr,
+            int sp,
             ushort[] scratch,
             uint[] vScratch,
             int y,
@@ -586,7 +585,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             int mmsbp2,
             bool initial)
         {
-            var sp = (y >> 1) * sstr;
             var dp = y * width;
             var prevVn = 0u;
             var vp = 0;
@@ -961,6 +959,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         _size--;
                         shift -= 8;
                     }
+                }
+
+                // Neither 0x7F nor 0xFF can be stuffed in this word when these bits differ.
+                var invertedLowBits = ~value & 0x7F7F7F7Fu;
+                if ((unchecked(invertedLowBits - 0x01010101u) & ~invertedLowBits & 0x80808080u) == 0)
+                {
+                    var reversed = (value >> 24) | ((value >> 8) & 0xFF00)
+                        | ((value << 8) & 0xFF0000) | (value << 24);
+                    _tmp |= (ulong)reversed << _bits;
+                    _bits += 32;
+                    _unstuff = (value & 0xFF) > 0x8F;
+                    return;
                 }
 
                 var tmp = value >> 24;

@@ -406,7 +406,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return component;
         }
 
-        private static List<List<Jpeg2000EncodedBlock>> BuildHtCodeBlocksByResolution(int[] coefficients, int width, Jpeg2000StandardComponent component, int[] exponents)
+        private readonly Jpeg2000HtStandardCleanupPassEncoder _cleanup = new Jpeg2000HtStandardCleanupPassEncoder();
+
+        private List<List<Jpeg2000EncodedBlock>> BuildHtCodeBlocksByResolution(int[] coefficients, int width, Jpeg2000StandardComponent component, int[] exponents)
         {
             return Jpeg2000BlockProcessing.Encode(component, (block, band, resolution, precinct) =>
             {
@@ -417,23 +419,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 var scaled = ArrayPool<int>.Shared.Rent(block.Width * block.Height);
                 try
                 {
-                    var combined = 0;
-                    for (var y = 0; y < block.Height; y++)
-                    {
-                        var source = ((block.Y0 + y) * width) + block.X0;
-                        var target = y * block.Width;
-                        for (var x = 0; x < block.Width; x++)
-                        {
-                            var value = coefficients[source + x];
-                            combined |= value;
-
-                            var sign = value < 0 ? unchecked((int)0x80000000) : 0;
-                            scaled[target + x] = sign | (Math.Abs(value) << shift);
-                        }
-                    }
-
-                    data = combined != 0
-                        ? Jpeg2000HtStandardCleanupPassEncoder.Encode(scaled, block.Width, block.Height, missingMostSignificantBits)
+                    var significant = ToReversibleSignMagnitudeBlock(
+                        coefficients, block.Y0 * width + block.X0, width, block.Width, block.Height, shift, scaled);
+                    data = significant
+                        ? _cleanup.EncodeBlock(scaled, block.Width, block.Height, missingMostSignificantBits)
                         : Array.Empty<byte>();
                 }
                 finally
@@ -457,7 +446,48 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             });
         }
 
-        private static List<List<Jpeg2000EncodedBlock>> BuildHtIrreversibleCodeBlocksByResolution(float[] coefficients, int width, Jpeg2000StandardComponent component, int decompositionLevels, ushort[] encodedSteps)
+        private static bool ToReversibleSignMagnitudeBlock(
+            int[] coefficients, int first, int stride, int width, int height, int shift, int[] scaled)
+        {
+            var lanes = Vector<int>.Count;
+            var vectorEnd = Vector.IsHardwareAccelerated ? width - width % lanes : 0;
+            var vectorCombined = Vector<int>.Zero;
+            var overflow = Vector<int>.Zero;
+            var combined = 0;
+            var scale = new Vector<int>(1 << shift);
+            var signBit = new Vector<int>(int.MinValue);
+            for (var y = 0; y < height; y++)
+            {
+                var source = first + y * stride;
+                var target = y * width;
+                var x = 0;
+                for (; x < vectorEnd; x += lanes)
+                {
+                    var values = new Vector<int>(coefficients, source + x);
+                    var signs = Vector.LessThan(values, Vector<int>.Zero) & signBit;
+                    vectorCombined |= values;
+                    overflow |= Vector.Equals(values, signBit);
+                    ((Vector.Abs(values) * scale) | signs).CopyTo(scaled, target + x);
+                }
+
+                for (; x < width; x++)
+                {
+                    var value = coefficients[source + x];
+                    combined |= value;
+                    var sign = value < 0 ? int.MinValue : 0;
+                    scaled[target + x] = sign | (Math.Abs(value) << shift);
+                }
+            }
+
+            if (!Vector.EqualsAll(overflow, Vector<int>.Zero))
+            {
+                throw new OverflowException();
+            }
+
+            return combined != 0 || !Vector.EqualsAll(vectorCombined, Vector<int>.Zero);
+        }
+
+        private List<List<Jpeg2000EncodedBlock>> BuildHtIrreversibleCodeBlocksByResolution(float[] coefficients, int width, Jpeg2000StandardComponent component, int decompositionLevels, ushort[] encodedSteps)
         {
             return Jpeg2000BlockProcessing.Encode(component, (block, band, resolution, precinct) =>
             {
@@ -476,7 +506,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         coefficients, block.Y0 * width + block.X0, width, block.Width, block.Height,
                         deltaInv, scaled, (int)threshold);
                     data = significant
-                        ? Jpeg2000HtStandardCleanupPassEncoder.Encode(scaled, block.Width, block.Height, missingMostSignificantBits)
+                        ? _cleanup.EncodeBlock(scaled, block.Width, block.Height, missingMostSignificantBits)
                         : Array.Empty<byte>();
                 }
                 finally
