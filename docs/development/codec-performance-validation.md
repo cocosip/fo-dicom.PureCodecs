@@ -106,8 +106,8 @@ Keep this document as the acceptance procedure and runbook. Store generated
 results, raw rounds, failures, and byte evidence under the run's artifact
 directory. Do not create a second benchmark guide or duplicate procedure.
 
-1. Choose the first stage without complete acceptance evidence, using the
-   order below. Fix the case list, settings and limits before measuring.
+1. Choose the first codec stage without complete acceptance evidence, using
+   the order below. Fix the case list, settings and limits before measuring.
 2. Build Release and run the repository's required regression commands from
    [Native Interoperability Validation](../../README.md#native-interoperability-validation)
    and [Package Consumer Smoke Validation](../../README.md#package-consumer-smoke-validation).
@@ -127,15 +127,20 @@ Use the [paired timing procedure](#performance-acceptance) for qualification.
 ## Order of Work
 
 Complete correctness, interoperability, and performance for every transfer
-syntax in each stage before advancing to the next. Within the last stage,
-complete classic JPEG 2000 before HTJ2K.
+syntax in each stage before advancing to the next. Complete the classic JPEG
+2000 stage before beginning HTJ2K.
 
 | Stage | Family | Transfer syntaxes (UID suffixes) |
 | --- | --- | --- |
-| 1 | RLE | RLE Lossless (`1.2.840.10008.1.2.5`) |
-| 2 | JPEG | Baseline Process 1 (`.50`), Extended Process 2/4 (`.51`), Lossless Process 14 (`.57`), Lossless Process 14 SV1 (`.70`) |
-| 3 | JPEG-LS | Lossless (`.80`), Near-Lossless (`.81`) |
-| 4 | JPEG 2000, then HTJ2K | JPEG 2000 Lossless (`.90`), Lossy (`.91`), HTJ2K Lossless (`.201`), Lossless RPCL (`.202`), Lossy (`.203`) |
+| 1 | JPEG | Baseline Process 1 (`.50`), Extended Process 2/4 (`.51`), Lossless Process 14 (`.57`), Lossless Process 14 SV1 (`.70`) |
+| 2 | JPEG-LS | Lossless (`.80`), Near-Lossless (`.81`) |
+| 3 | JPEG 2000 | Lossless (`.90`), Lossy (`.91`) |
+| 4 | HTJ2K | Lossless (`.201`), Lossless RPCL (`.202`), Lossy (`.203`) |
+
+RLE Lossless (`1.2.840.10008.1.2.5`) has no C++ reference implementation.
+Validate and report its managed encode/decode timings and exact round trip in
+the separate managed benchmark. It does not change the order of the four
+frame-comparison stages above.
 
 The abbreviated UIDs share the prefix `1.2.840.10008.1.2.4`. The
 [Phase 1 design](../design/fo-dicom-pure-codecs-design.md) defines supported
@@ -329,10 +334,10 @@ observable behavior on each original case.
 
 `ratio = PureCodecs wall time per frame operation / C++ reference wall time per
 frame operation`. Report one encode ratio and one decode ratio for each
-transfer syntax and fixture. Do not combine formats or directions into one
-number. Classic JPEG has a maximum ratio of `1.10`. The remaining compared
-families have a maximum of `1.20`. RLE has no C++ comparison and therefore has
-no cross-implementation timing ratio.
+transfer syntax, fixture and operation. Do not combine formats or directions
+into one acceptance result. Classic JPEG has a maximum ratio of `1.10`. The
+remaining compared families have a maximum of `1.20`. RLE has no C++ comparison
+and therefore has no cross-implementation timing ratio.
 
 | Family | Reference | Maximum encode ratio | Maximum decode ratio |
 | --- | --- | ---: | ---: |
@@ -374,6 +379,17 @@ Neither side calls fo-dicom codec or transcoder APIs during these operations.
    rounds and equal increased call counts. Retain valid slow rounds. A stable
    miss fails; conflicting rounds remain inconclusive. Profile stable misses
    separately.
+6. Present results in the stage order in [Order of Work](#order-of-work). For
+   every transfer syntax, report encode and decode median ratios and their
+   fixture ranges as a compact overview, followed by per-operation counts for
+   `ok`, `slow`, `retest`, and `diagnostic` rows. Label the ratio direction as
+   `PureCodecs / C++`; `1.0x` means equal time, below `1.0x` means PureCodecs
+   took less time, and above `1.0x` means it took more time. A syntax overview
+   is descriptive only. Acceptance still requires every eligible fixture and
+   operation to meet its limit. For decode, also show the ratios for
+   `decode-pure-stream`, `decode-native-stream`, and `decode-fixture` separately
+   so different input streams remain visible. Keep quality-failed diagnostics
+   out of timing summaries and list them with their source errors.
 
 ## Evidence and Stage Completion
 
@@ -541,8 +557,10 @@ decode rows separately. `failures.txt` contains byte and execution failures;
 
 The required report states, for every transfer syntax and direction, the
 selected cases, compared cases, exact encoded or decoded matches, cases within
-the ratio limit, and worst ratio. Identify every failure by fixture, operation,
-and first differing byte. Count missing outputs as failed comparisons. State
-RLE's managed encode/decode milliseconds and PureCodecs round-trip result
-separately, and mark its C++ ratio as unavailable. Run the managed suite with
-the commands in the root [README](../../README.md#performance-benchmarks).
+the ratio limit, and worst ratio. It also includes the ordered syntax overview
+and the separate decode-operation ratios required above. Identify every
+failure by fixture, operation, and first differing byte. Count missing outputs
+as failed comparisons. State RLE's managed encode/decode milliseconds and
+PureCodecs round-trip result separately, and mark its C++ ratio as unavailable.
+Run the managed suite with the commands in the root
+[README](../../README.md#performance-benchmarks).
