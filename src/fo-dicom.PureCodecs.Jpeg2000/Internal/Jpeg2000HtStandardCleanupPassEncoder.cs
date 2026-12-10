@@ -11,6 +11,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         private readonly MagSgnWriter _magSgn = new MagSgnWriter();
         private int[] _exponents = Array.Empty<int>();
         private int[] _contexts = Array.Empty<int>();
+        private int[] _paddedCoefficients = Array.Empty<int>();
 
         public static byte[] Encode(Jpeg2000ClassicCodeBlock block, int missingMostSignificantBits)
         {
@@ -60,18 +61,56 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 Array.Clear(_contexts, 0, scratchLength);
             }
 
-            EncodeInitialQuadRow(coefficients, width, height, bitPlane, _exponents, _contexts, _mel, _vlc, _magSgn);
-            EncodeNonInitialQuadRows(coefficients, width, height, bitPlane, _exponents, _contexts, _mel, _vlc, _magSgn);
+            var stride = (width + 1) & ~1;
+            if (((width | height) & 1) != 0)
+            {
+                coefficients = PadCoefficients(coefficients, width, height, stride);
+            }
+
+            EncodeInitialQuadRow(coefficients, width, stride, bitPlane, _exponents, _contexts, _mel, _vlc, _magSgn);
+            EncodeNonInitialQuadRows(coefficients, width, height, stride, bitPlane, _exponents, _contexts, _mel, _vlc, _magSgn);
 
             _mel.TerminateWith(_vlc);
             _magSgn.Terminate();
             return Assemble(_magSgn.Bytes, _mel.Bytes, _vlc);
         }
 
+        private int[] PadCoefficients(int[] coefficients, int width, int height, int stride)
+        {
+            var paddedHeight = (height + 1) & ~1;
+            var length = checked(stride * paddedHeight);
+            var padded = _paddedCoefficients;
+            if (padded.Length < length)
+            {
+                padded = _paddedCoefficients = new int[length];
+            }
+
+            if (stride == width)
+            {
+                Array.Copy(coefficients, padded, width * height);
+            }
+            else
+            {
+                for (var y = 0; y < height; y++)
+                {
+                    var target = y * stride;
+                    Array.Copy(coefficients, y * width, padded, target, width);
+                    padded[target + width] = 0;
+                }
+            }
+
+            if (paddedHeight != height)
+            {
+                Array.Clear(padded, height * stride, stride);
+            }
+
+            return padded;
+        }
+
         private static void EncodeInitialQuadRow(
             int[] coefficients,
             int width,
-            int height,
+            int stride,
             int bitPlane,
             int[] eValues,
             int[] contextValues,
@@ -82,7 +121,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             var context = 0;
             for (var x = 0; x < width; x += 4)
             {
-                var first = ReadQuad(coefficients, width, height, x, 0, bitPlane, 1, out var uQ0);
+                var first = ReadQuad(coefficients, stride, x, bitPlane, 1, out var uQ0);
                 var tuple0 = LookupVlc(initial: true, context, first.Rho, first.Eps);
                 vlc.Encode(tuple0.Codeword, tuple0.CodewordLength);
                 if (context == 0)
@@ -98,7 +137,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 if (x + 2 < width)
                 {
                     var context1 = (first.Rho >> 1) | (first.Rho & 1);
-                    second = ReadQuad(coefficients, width, height, x + 2, 0, bitPlane, 1, out uQ1);
+                    second = ReadQuad(coefficients, stride, x + 2, bitPlane, 1, out uQ1);
                     var tuple1 = LookupVlc(initial: true, context1, second.Rho, second.Eps);
                     vlc.Encode(tuple1.Codeword, tuple1.CodewordLength);
                     if (context1 == 0)
@@ -128,6 +167,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             int[] coefficients,
             int width,
             int height,
+            int stride,
             int bitPlane,
             int[] eValues,
             int[] contextValues,
@@ -137,6 +177,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         {
             for (var y = 2; y < height; y += 2)
             {
+                var rowOffset = y * stride;
                 var eIndex = 0;
                 var maxE = Math.Max(eValues[0], eValues[1]) - 1;
                 eValues[0] = 0;
@@ -146,7 +187,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
                 for (var x = 0; x < width; x += 4)
                 {
-                    var first = ReadQuad(coefficients, width, height, x, y, bitPlane, maxE, out var uQ0);
+                    var first = ReadQuad(coefficients, stride, rowOffset + x, bitPlane, maxE, out var uQ0);
                     var tuple0 = LookupVlc(initial: false, context0, first.Rho, first.Eps);
                     var codeword = tuple0.Codeword;
                     var codewordLength = tuple0.CodewordLength;
@@ -169,7 +210,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     QuadInfo second = default;
                     if (x + 2 < width)
                     {
-                        second = ReadQuad(coefficients, width, height, x + 2, y, bitPlane, maxE, out uQ1);
+                        second = ReadQuad(coefficients, stride, rowOffset + x + 2, bitPlane, maxE, out uQ1);
                         context1 |= ((first.Rho & 4) >> 1) | ((first.Rho & 8) >> 2);
                         var tuple1 = LookupVlc(initial: false, context1, second.Rho, second.Eps);
                         codeword |= tuple1.Codeword << codewordLength;
@@ -190,8 +231,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         contextValues[contextIndex] = (second.Rho & 8) >> 3;
                     }
 
-                    vlc.Encode(codeword, codewordLength);
-                    WriteUvlc(vlc, uQ0, uQ1);
+                    // The pair's UVLC bits follow both VLC codewords in the same stream.
+                    var uvlc = UvlcPairs[uQ0 * UvlcValueCount + uQ1];
+                    vlc.Encode(codeword | ((uvlc >> 5) << codewordLength), codewordLength + (uvlc & 31));
                     context0 |= ((second.Rho & 4) >> 1) | ((second.Rho & 8) >> 2);
                 }
             }
@@ -206,15 +248,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static QuadInfo ReadQuad(int[] coefficients, int width, int height, int x, int y, int bitPlane, int maxE, out int uOffset)
+        private static QuadInfo ReadQuad(int[] coefficients, int stride, int index, int bitPlane, int maxE, out int uOffset)
         {
-            var index = y * width + x;
-            var hasBottom = y + 1 < height;
-            var hasRight = x + 1 < width;
+            var bottom = index + stride;
             var e0 = SampleExponent(coefficients[index], bitPlane, out var s0);
-            var e1 = SampleExponent(hasBottom ? coefficients[index + width] : 0, bitPlane, out var s1);
-            var e2 = SampleExponent(hasRight ? coefficients[index + 1] : 0, bitPlane, out var s2);
-            var e3 = SampleExponent(hasRight && hasBottom ? coefficients[index + width + 1] : 0, bitPlane, out var s3);
+            var e1 = SampleExponent(coefficients[bottom], bitPlane, out var s1);
+            var e2 = SampleExponent(coefficients[index + 1], bitPlane, out var s2);
+            var e3 = SampleExponent(coefficients[bottom + 1], bitPlane, out var s3);
 
             var rho = (e0 != 0 ? 1 : 0) | (e1 != 0 ? 2 : 0) | (e2 != 0 ? 4 : 0) | (e3 != 0 ? 8 : 0);
             var eMax = Math.Max(Math.Max(e0, e1), Math.Max(e2, e3));
@@ -607,8 +647,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
             public void Encode(int codeword, int codewordLength)
             {
-                // VLC and UVLC codewords are already limited to their declared lengths.
-                var pending = Tmp | (codeword << UsedBits);
+                // A quad pair and its UVLC can have 30 bits before the pending byte.
+                var pending = (uint)Tmp | ((ulong)(uint)codeword << UsedBits);
                 var count = UsedBits + codewordLength;
                 while (count >= 7)
                 {
@@ -625,7 +665,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     pending >>= bits;
                     count -= bits;
                 }
-                Tmp = pending;
+                Tmp = (int)pending;
                 UsedBits = count;
             }
 

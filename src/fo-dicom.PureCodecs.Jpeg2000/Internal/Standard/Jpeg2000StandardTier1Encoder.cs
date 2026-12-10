@@ -70,7 +70,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         {
             _width = width;
             _height = height;
-            _stride = width + 2;
+            // Keep the samples of each Tier-1 stripe column adjacent.
+            _stride = height + 2;
             _generatorOrientation = orientation == 1 ? 2 : orientation == 2 ? 1 : orientation;
             _codeBlockStyle = codeBlockStyle;
             var norm = qmfbid == 1 ? DwtNorm53(level, orientation) : DwtNorm97(level, orientation);
@@ -105,6 +106,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public byte[] Encode(int[] data, int passCount, out int[] passLengths, out byte[][] passSnapshots, out double[] passDistortions)
         {
+            var maxBitPlane = PrepareBlock(data, 0, _width);
+            return EncodePreparedBlock(maxBitPlane, passCount, out passLengths, out passSnapshots, out passDistortions);
+        }
+
+        public byte[] EncodeFromPlane(int[] coefficients, int offset, int stride,
+            out int bitCount, out int[] passLengths, out byte[][] passSnapshots, out double[] passDistortions)
+        {
+            var maxBitPlane = PrepareBlock(coefficients, offset, stride);
+            bitCount = Math.Max(0, maxBitPlane + 1 - 6);
+            var passCount = bitCount == 0 ? 0 : (bitCount * 3) - 2;
+            return EncodePreparedBlock(maxBitPlane, passCount, out passLengths, out passSnapshots, out passDistortions);
+        }
+
+        private int PrepareBlock(int[] data, int offset, int stride)
+        {
             if (_mq != null)
             {
                 Array.Clear(_flags, 0, _flags.Length);
@@ -113,20 +129,25 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
 
             var maxMagnitude = 0;
-            for (var y = 0; y < _height; y++)
+            for (var y = 0; y < _height; y++, offset += stride)
             {
-                var index = ToIndex(0, y);
-                for (var x = 0; x < _width; x++)
+                var index = _stride + y + 1;
+                for (var x = 0; x < _width; x++, index += _stride)
                 {
-                    var value = data[(y * _width) + x] << _inputShift;
+                    var value = data[offset + x] << _inputShift;
                     var magnitude = value < 0 ? -value : value;
-                    _data[index + x] = magnitude;
-                    _flags[index + x] = value < 0 ? Sign : 0;
+                    _data[index] = magnitude;
+                    _flags[index] = value < 0 ? Sign : 0;
                     maxMagnitude = Math.Max(maxMagnitude, magnitude);
                 }
             }
 
-            var maxBitPlane = 31 - Jpeg2000BitPlaneMath.CountLeadingZeros((uint)maxMagnitude);
+            return 31 - Jpeg2000BitPlaneMath.CountLeadingZeros((uint)maxMagnitude);
+        }
+
+        private byte[] EncodePreparedBlock(int maxBitPlane, int passCount,
+            out int[] passLengths, out byte[][] passSnapshots, out double[] passDistortions)
+        {
             if (maxBitPlane < 0 || passCount <= 0)
             {
                 passLengths = Array.Empty<int>();
@@ -227,10 +248,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     continue;
                 }
 
-                for (var x = 0; x < width; x++)
+                var column = stride + stripe + 1;
+                for (var x = 0; x < width; x++, column += stride)
                 {
-                    var index = ((stripe + 1) * stride) + x + 1;
-                    for (var dy = 0; dy < rows; dy++, index += stride)
+                    var index = column;
+                    for (var dy = 0; dy < rows; dy++, index++)
                     {
                         var flag = flags[index];
                         if ((flag & Significant) != 0 || (flag & SigNeighbors) == 0)
@@ -273,10 +295,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 }
 
                 var rows = height - stripe < 4 ? height - stripe : 4;
-                for (var x = 0; x < width; x++)
+                var column = stride + stripe + 1;
+                for (var x = 0; x < width; x++, column += stride)
                 {
-                    var index = ((stripe + 1) * stride) + x + 1;
-                    for (var dy = 0; dy < rows; dy++, index += stride)
+                    var index = column;
+                    for (var dy = 0; dy < rows; dy++, index++)
                     {
                         var flag = flags[index];
                         if ((flag & Significant) == 0 || (flag >> VisitShift) == visit)
@@ -313,18 +336,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 }
 
                 var fullStripe = stripe + 3 < height;
-                var baseIndex = ((stripe + 1) * stride) + 1;
-                for (var x = 0; x < width; x++)
+                var columnIndex = stride + stripe + 1;
+                for (var x = 0; x < width; x++, columnIndex += stride)
                 {
-                    var columnIndex = baseIndex + x;
                     // Propagation only visits samples with a significant neighbor.
-                    var canRunLength = fullStripe && ((flags[columnIndex] | flags[columnIndex + stride] |
-                        flags[columnIndex + 2 * stride] | flags[columnIndex + 3 * stride]) & (Significant | SigNeighbors)) == 0;
+                    var canRunLength = fullStripe && ((flags[columnIndex] | flags[columnIndex + 1] |
+                        flags[columnIndex + 2] | flags[columnIndex + 3]) & (Significant | SigNeighbors)) == 0;
                     var runLengthPosition = -1;
                     if (canRunLength)
                     {
                         var index = columnIndex;
-                        for (var dy = 0; dy < 4; dy++, index += stride)
+                        for (var dy = 0; dy < 4; dy++, index++)
                         {
                             if (((samples[index] >> bitPlane) & 1) != 0)
                             {
@@ -344,8 +366,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     }
 
                     var startRow = canRunLength ? runLengthPosition : 0;
-                    var sampleIndex = columnIndex + startRow * stride;
-                    for (var dy = startRow; dy < stripeRows; dy++, sampleIndex += stride)
+                    var sampleIndex = columnIndex + startRow;
+                    for (var dy = startRow; dy < stripeRows; dy++, sampleIndex++)
                     {
                         var flag = flags[sampleIndex];
                         if ((flag & Significant) != 0 || (flag >> VisitShift) == visit)
@@ -669,15 +691,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var negative = (_flags[index] & Sign) != 0;
             if (!IsVerticallyCausalStripeBoundary(y))
             {
-                Mark(index - _stride, SigS, negative ? SignS : 0);
+                Mark(index - 1, SigS, negative ? SignS : 0);
                 _flags[index - _stride - 1] |= SigSE;
-                _flags[index - _stride + 1] |= SigSW;
+                _flags[index + _stride - 1] |= SigSW;
             }
 
-            Mark(index + _stride, SigN, negative ? SignN : 0);
-            Mark(index - 1, SigE, negative ? SignE : 0);
-            Mark(index + 1, SigW, negative ? SignW : 0);
-            _flags[index + _stride - 1] |= SigNE;
+            Mark(index + 1, SigN, negative ? SignN : 0);
+            Mark(index - _stride, SigE, negative ? SignE : 0);
+            Mark(index + _stride, SigW, negative ? SignW : 0);
+            _flags[index - _stride + 1] |= SigNE;
             _flags[index + _stride + 1] |= SigNW;
         }
 
@@ -698,11 +720,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private void Mark(int index, uint significantFlag, uint signFlag)
         {
             _flags[index] |= significantFlag | signFlag;
-        }
-
-        private int ToIndex(int x, int y)
-        {
-            return (y + 1) * _stride + x + 1;
         }
 
         private Jpeg2000StandardMqEncoder Mq
@@ -746,12 +763,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         };
 
         /// <summary>
-        /// One packed word per context-state byte: Qe in the low 16 bits, the next
-        /// MPS state in bits 16-23, and the next LPS state in bits 24-31.
+        /// Each packed context state contains Qe in bits 0-14 and MPS in bit 15.
+        /// The next MPS and LPS states occupy bits 16-23 and 24-31, respectively.
         /// </summary>
-        private static readonly int[] ContextTable = BuildContextTable();
+        private static readonly uint[] ContextTable = BuildContextTable();
         private byte[] _buffer = new byte[1024];
-        private readonly byte[] _contexts;
+        private readonly uint[] _contexts;
         private int _bp;
         private uint _a = 0x8000;
         private uint _c;
@@ -759,26 +776,29 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public Jpeg2000StandardMqEncoder(int contextCount)
         {
-            _contexts = new byte[contextCount];
+            _contexts = new uint[contextCount];
+            ResetContexts();
         }
 
         public void SetContextState(int context, byte state)
         {
-            _contexts[context] = state;
+            _contexts[context] = ContextTable[state];
         }
 
         public void ResetContexts()
         {
-            Array.Clear(_contexts, 0, _contexts.Length);
+            for (var i = 0; i < _contexts.Length; i++)
+            {
+                _contexts[i] = ContextTable[0];
+            }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Encode(int bit, int context)
         {
-            var cx = _contexts[context];
-            var entry = ContextTable[cx];
-            var qe = (uint)(entry & 0xFFFF);
-            if (bit == cx >> 7)
+            var entry = _contexts[context];
+            var qe = entry & 0x7FFF;
+            if (bit == (int)((entry >> 15) & 1))
             {
                 _a -= qe;
                 if (_a >= 0x8000)
@@ -796,7 +816,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     _c += qe;
                 }
 
-                _contexts[context] = (byte)(entry >> 16);
+                _contexts[context] = ContextTable[(byte)(entry >> 16)];
                 // The larger half of a normalized interval always needs just one shift.
                 ShiftOne();
             }
@@ -812,7 +832,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     _a = qe;
                 }
 
-                _contexts[context] = (byte)((entry >> 24) & 0xFF);
+                _contexts[context] = ContextTable[entry >> 24];
                 if (_a >= 0x4000)
                 {
                     ShiftOne();
@@ -872,7 +892,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private Jpeg2000StandardMqEncoder(Jpeg2000StandardMqEncoder source)
         {
             _buffer = (byte[])source._buffer.Clone();
-            _contexts = (byte[])source._contexts.Clone();
+            _contexts = (uint[])source._contexts.Clone();
             _bp = source._bp;
             _a = source._a;
             _c = source._c;
@@ -961,17 +981,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             _buffer = grown;
         }
 
-        private static int[] BuildContextTable()
+        private static uint[] BuildContextTable()
         {
-            var table = new int[256];
+            var table = new uint[256];
             for (var state = 0; state < Qe.Length; state++)
             {
-                var qe = (int)Qe[state];
+                var qe = Qe[state];
                 for (var mps = 0; mps < 2; mps++)
                 {
-                    var nextMps = (Nmps[state] | (mps << 7)) << 16;
-                    var nextLps = (Nlps[state] | ((Switch[state] != 0 ? 1 - mps : mps) << 7)) << 24;
-                    table[(mps << 7) | state] = qe | nextMps | nextLps;
+                    var nextMps = (uint)(Nmps[state] | (mps << 7)) << 16;
+                    var nextLps = (uint)(Nlps[state] | ((mps ^ Switch[state]) << 7)) << 24;
+                    table[(mps << 7) | state] = qe | ((uint)mps << 15) | nextMps | nextLps;
                 }
             }
 

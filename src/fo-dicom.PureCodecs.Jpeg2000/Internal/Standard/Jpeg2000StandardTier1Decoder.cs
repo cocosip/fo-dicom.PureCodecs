@@ -290,6 +290,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             for (var y = 0; y < _height; y += 4)
             {
                 var rows = Math.Min(4, _height - y);
+                var validRows = (1u << rows) - 1;
                 var first = ((y / 4) + 1) * _stride + 1;
                 for (var x = 0; x < width; x++)
                 {
@@ -304,40 +305,43 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     const uint refinementMask = AllCenters | (15u << RefinedShift) | (15u << VisitedShift);
                     if (!raw && rows == 4 && (column & refinementMask) == (AllCenters | (15u << RefinedShift)))
                     {
-                        ApplyRefinement(offset, mq.Decode(16), half);
-                        ApplyRefinement(offset + width, mq.Decode(16), half);
-                        ApplyRefinement(offset + 2 * width, mq.Decode(16), half);
-                        ApplyRefinement(offset + 3 * width, mq.Decode(16), half);
+                        var bits = mq.DecodeFour(16);
+                        ApplyRefinement(offset, bits & 1, half);
+                        ApplyRefinement(offset + width, (bits >> 1) & 1, half);
+                        ApplyRefinement(offset + 2 * width, (bits >> 2) & 1, half);
+                        ApplyRefinement(offset + 3 * width, bits >> 3, half);
                         continue;
                     }
 
-                    Refine(ref column, offset, 0, mq, raw, half);
-                    if (rows > 1) { Refine(ref column, offset + width, 1, mq, raw, half); }
-                    if (rows > 2) { Refine(ref column, offset + 2 * width, 2, mq, raw, half); }
-                    if (rows > 3) { Refine(ref column, offset + 3 * width, 3, mq, raw, half); }
+                    // Collect the four window centers into the same row positions as the visited flags.
+                    var significant = ((column >> 4) & 1) | ((column >> 6) & 2)
+                        | ((column >> 8) & 4) | ((column >> 10) & 8);
+                    var eligible = significant & validRows & ~(column >> VisitedShift);
+                    if ((eligible & 1) != 0) { Refine(column, offset, 0, mq, raw, half); }
+                    if ((eligible & 2) != 0) { Refine(column, offset + width, 1, mq, raw, half); }
+                    if ((eligible & 4) != 0) { Refine(column, offset + 2 * width, 2, mq, raw, half); }
+                    if ((eligible & 8) != 0) { Refine(column, offset + 3 * width, 3, mq, raw, half); }
 
-                    flags[index] = column;
+                    flags[index] = column | (eligible << RefinedShift);
                 }
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void Refine(ref uint column, int offset, int row, Jpeg2000StandardMqDecoder mq, bool raw, int half)
+        private void Refine(uint column, int offset, int row, Jpeg2000StandardMqDecoder mq, bool raw, int half)
         {
             var window = (column >> (3 * row)) & Neighborhood;
-            if ((window & Center) == 0 || (column & (1u << (VisitedShift + row))) != 0) { return; }
-
             var refined = 1u << (RefinedShift + row);
             var context = (column & refined) != 0 ? 16 : window == Center ? 14 : 15;
             ApplyRefinement(offset, raw ? Raw.ReadBit() : mq.Decode(context), half);
-            column |= refined;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void ApplyRefinement(int offset, int bit, int half)
         {
             var value = _data[offset];
-            _data[offset] = value + (((value < 0) == (bit == 1)) ? -half : half);
+            var sign = (value >> 31) ^ (bit - 1);
+            _data[offset] = value + ((half ^ sign) - sign);
         }
 
         private void DecodeCleanup()

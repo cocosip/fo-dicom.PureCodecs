@@ -1,3 +1,7 @@
+using System;
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+
 namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 {
     internal sealed class Jpeg2000StandardMqDecoder
@@ -105,10 +109,26 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int Decode(int context)
         {
+            return DecodeBit(ref _contexts[context]);
+        }
+
+        public int DecodeFour(int context)
+        {
             var state = _contexts[context];
+            var bits = DecodeBit(ref state);
+            bits |= DecodeBit(ref state) << 1;
+            bits |= DecodeBit(ref state) << 2;
+            bits |= DecodeBit(ref state) << 3;
+            _contexts[context] = state;
+            return bits;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int DecodeBit(ref uint state)
+        {
             var qe = (uint)(ushort)state;
             var a = _a - qe;
             var mps = (int)(state >> 31);
@@ -132,16 +152,29 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
 
             var next = lps ? (byte)(state >> 16) : (byte)(state >> 24);
-            _contexts[context] = States[next];
+            state = States[next];
             Renorm(a);
             return lps ? mps ^ 1 : mps;
         }
 
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void Renorm(uint a)
         {
             var shift = a >= 0x4000 ? 1 : a >= 0x100 ? LeadingZeros[a >> 8] : 8 + LeadingZeros[a];
             _a = a << shift;
+            if (shift > _ct)
+            {
+                RefillAndShift(shift);
+                return;
+            }
+
+            _c <<= shift;
+            _ct -= shift;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void RefillAndShift(int shift)
+        {
             while (shift > _ct)
             {
                 _c <<= _ct;
@@ -156,7 +189,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private void ByteIn()
         {
             var position = _position;
-            var next = _data[_position + 1];
+            var next = _data[position + 1];
             if (_data[position] == 0xFF)
             {
                 if (next > 0x8F)
@@ -177,8 +210,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             // A four-byte refill can only consume bytes that need no bit stuffing.
             if (position < _data.Length - 4)
             {
-                var word = ((uint)next << 24) | ((uint)_data[position + 2] << 16)
-                    | ((uint)_data[position + 3] << 8) | _data[position + 4];
+                var word = BinaryPrimitives.ReadUInt32BigEndian(_data.AsSpan(position + 1, 4));
                 if ((unchecked(~word - 0x01010101u) & word & 0x80808080u) == 0)
                 {
                     _position += 4;

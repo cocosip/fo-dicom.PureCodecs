@@ -416,6 +416,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             var selectedPasses = CreateZeroPassSelection(blocksByResolution);
             var baseEncoders = new Jpeg2000StandardPacketEncoder.LayeredPacketEncoder[blocksByResolution.Count];
+            var trialEncoders = new Jpeg2000StandardPacketEncoder.LayeredPacketEncoder?[blocksByResolution.Count];
             var minSlope = double.MaxValue;
             var maxSlope = 0.0;
             for (var resolution = 0; resolution < blocksByResolution.Count; resolution++)
@@ -437,7 +438,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             for (var layer = 0; layer < layerCount; layer++)
             {
                 selectedPasses = layerTargets[layer] > 0
-                    ? SelectRateControlledPasses(blocksByResolution, selectedPasses, baseEncoders, baseBytes, layer,
+                    ? SelectRateControlledPasses(blocksByResolution, selectedPasses, baseEncoders, trialEncoders, baseBytes, layer,
                         layerTargets[layer], minSlope, maxSlope)
                     : SelectAllPasses(blocksByResolution);
                 layers.Add(selectedPasses);
@@ -548,30 +549,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private static Jpeg2000EncodedBlock EncodeBlock(int[] coefficients, int width, int resolution, int precision, bool reversible, ushort[]? encodedSteps, int componentIndex, double[]? mctNorms, Jpeg2000StandardCodeBlock block, PrecinctBand band, int precinct)
         {
-            var blockWidth = block.Width;
-            var blockHeight = block.Height;
-            var blockCoefficients = new int[blockWidth * blockHeight];
-            for (var y = 0; y < blockHeight; y++)
-            {
-                Array.Copy(coefficients, ((block.Y0 + y) * width) + block.X0, blockCoefficients, y * blockWidth, blockWidth);
-            }
-
             var subbandBits = BandBitPlaneDepth(precision, resolution, block.Orientation, encodedSteps);
-            var bitCount = Math.Max(0, CalculateBitCountAfterShift(blockCoefficients, reversible ? Tier1FractionalBits : 0) - Tier1FractionalBits);
-            var zeroBitPlanes = Math.Max(0, subbandBits - bitCount);
-            var passCount = bitCount <= 0 ? 0 : (bitCount * 3) - 2;
-            var passLengths = Array.Empty<int>();
-            var passSnapshots = Array.Empty<byte[]>();
-            var passDistortions = Array.Empty<double>();
             var subbandLevel = DefaultLevels - resolution;
             var stepSize = encodedSteps != null
                 ? ResolveEncodedStepSize(encodedSteps, precision, resolution, block.Orientation)
                 : 1.0;
-            var data = passCount == 0
-                ? Array.Empty<byte>()
-                : new Jpeg2000StandardTier1Encoder(
-                    blockWidth,
-                    blockHeight,
+            var data = new Jpeg2000StandardTier1Encoder(
+                    block.Width,
+                    block.Height,
                     block.Orientation,
                     0,
                     subbandLevel,
@@ -579,14 +564,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     stepSize,
                     ResolveMctNorm(componentIndex, mctNorms),
                     reversible ? Tier1FractionalBits : 0)
-                    .Encode(blockCoefficients, passCount, out passLengths, out passSnapshots, out passDistortions);
+                    .EncodeFromPlane(coefficients, block.Y0 * width + block.X0, width,
+                        out var bitCount, out var passLengths, out var passSnapshots, out var passDistortions);
             return new Jpeg2000EncodedBlock(
                 block.LocalX,
                 block.LocalY,
                 band.CodeBlockCountX,
                 band.CodeBlockCountY,
-                zeroBitPlanes,
-                passCount,
+                Math.Max(0, subbandBits - bitCount),
+                passLengths.Length,
                 data,
                 passLengths,
                 passSnapshots,
@@ -616,29 +602,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             if (max == 0)
             {
                 return 0;
-            }
-
-            var bitPlane = 0;
-            while (max > 0)
-            {
-                max >>= 1;
-                bitPlane++;
-            }
-
-            return bitPlane;
-        }
-
-        private static int CalculateBitCountAfterShift(int[] data, int shift)
-        {
-            var max = 0;
-            foreach (var value in data)
-            {
-                var shifted = value << shift;
-                var abs = shifted < 0 ? -shifted : shifted;
-                if (abs > max)
-                {
-                    max = abs;
-                }
             }
 
             var bitPlane = 0;
@@ -717,6 +680,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             IReadOnlyList<List<Jpeg2000EncodedBlock>> blocksByResolution,
             Dictionary<Jpeg2000EncodedBlock, int> previousPasses,
             Jpeg2000StandardPacketEncoder.LayeredPacketEncoder[] baseEncoders,
+            Jpeg2000StandardPacketEncoder.LayeredPacketEncoder?[] trialEncoders,
             int baseBytes, int layer, int targetTileBytes, double low, double high)
         {
             if (high <= 0 || low == double.MaxValue) { return previousPasses; }
@@ -790,7 +754,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     }
                     if (changed)
                     {
-                        packetLengths[resolution] = baseEncoders[resolution].Clone().MeasurePacketLength(projected, layer);
+                        var trial = trialEncoders[resolution] ??= Jpeg2000StandardPacketEncoder.CreateLayeredEncoder(blocks);
+                        trial.CopyStateFrom(baseEncoders[resolution]);
+                        packetLengths[resolution] = trial.MeasurePacketLength(projected, layer);
                     }
                     total += packetLengths[resolution];
                     if (total > targetTileBytes) { return false; }
