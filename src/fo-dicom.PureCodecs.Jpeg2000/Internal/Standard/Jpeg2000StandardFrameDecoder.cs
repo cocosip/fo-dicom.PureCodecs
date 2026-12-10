@@ -319,10 +319,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
                 if (transform == 0)
                 {
-                    if (_profile == Jpeg2000DecodeProfile.HighThroughputOpenJph && targetPixelData.BitsAllocated == 8
+                    if (targetPixelData.BitsAllocated == 8
                         && components[0].Precision == 8 && !components[0].IsSigned)
                     {
-                        return PackUnsignedRgb8Ict(components);
+                        return _profile == Jpeg2000DecodeProfile.HighThroughputOpenJph
+                            ? PackUnsignedRgb8Ict(components) : PackClassicUnsignedRgb8Ict(components);
                     }
                     ApplyInverseIct(components);
                 }
@@ -841,6 +842,30 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 var offset = i * 3;
                 pixels[offset] = ToByte(y + 1.402f * v);
                 pixels[offset + 1] = ToByte((y - 0.7141363f * v) - 0.3441363f * u);
+                pixels[offset + 2] = ToByte(y + 1.772f * u);
+            }
+
+            return pixels;
+
+            static byte ToByte(float sample) => (byte)Math.Min(Math.Max(0, (int)Math.Round(sample) + 128), 255);
+        }
+
+        // Keep the profile-specific arithmetic outside the existing HT packing loop.
+        private static byte[] PackClassicUnsignedRgb8Ict(Jpeg2000StandardComponent[] components)
+        {
+            var luma = components[0].FloatSamples!;
+            var cb = components[1].FloatSamples!;
+            var cr = components[2].FloatSamples!;
+            var sampleCount = checked(components[0].Width * components[0].Height);
+            var pixels = new byte[checked(sampleCount * 3)];
+            for (var i = 0; i < sampleCount; i++)
+            {
+                var y = luma[i];
+                var u = cb[i];
+                var v = cr[i];
+                var offset = i * 3;
+                pixels[offset] = ToByte(y + 1.402f * v);
+                pixels[offset + 1] = ToByte((y - 0.34413f * u) - 0.71414f * v);
                 pixels[offset + 2] = ToByte(y + 1.772f * u);
             }
 
