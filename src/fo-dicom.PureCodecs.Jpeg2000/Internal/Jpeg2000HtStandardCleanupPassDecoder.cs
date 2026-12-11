@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 
 namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 {
@@ -996,6 +997,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             private int _offset;
             private readonly int _size;
             private readonly byte _unstuffLimit;
+            private readonly uint _unstuffMask;
             private ulong _tmp;
             private int _bits;
             private int _lastByte = -1;
@@ -1005,6 +1007,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 _data = data;
                 _size = size;
                 _unstuffLimit = unstuffLimit;
+                _unstuffMask = unstuffLimit * 0x01010101u;
                 for (var i = 0; i < 4; i++)
                 {
                     ReadByte();
@@ -1052,34 +1055,33 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 _lastByte = value;
             }
 
-        private void ReadWord()
-        {
-            if (_bits > 32)
+            private void ReadWord()
             {
-                return;
-            }
-
-            if (_lastByte != _unstuffLimit && _offset + 4 <= _size)
-            {
-                var b0 = _data[_offset];
-                var b1 = _data[_offset + 1];
-                var b2 = _data[_offset + 2];
-                var b3 = _data[_offset + 3];
-                if (b0 != _unstuffLimit && b1 != _unstuffLimit && b2 != _unstuffLimit && b3 != _unstuffLimit)
+                if (_bits > 32)
                 {
-                    _tmp |= (ulong)(uint)(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) << _bits;
-                    _bits += 32;
-                    _offset += 4;
-                    _lastByte = b3;
                     return;
                 }
-            }
 
-            for (var i = 0; i < 4; i++)
-            {
-                ReadByte();
+                if (_lastByte != _unstuffLimit && _offset <= _size - 4)
+                {
+                    var word = BinaryPrimitives.ReadUInt32LittleEndian(_data.AsSpan(_offset, 4));
+                    var match = word ^ _unstuffMask;
+                    // Only the first three bytes can cause stuffing inside this word.
+                    if ((unchecked(match - 0x01010101u) & ~match & 0x00808080u) == 0)
+                    {
+                        _tmp |= (ulong)word << _bits;
+                        _bits += 32;
+                        _offset += 4;
+                        _lastByte = (int)(word >> 24);
+                        return;
+                    }
+                }
+
+                for (var i = 0; i < 4; i++)
+                {
+                    ReadByte();
+                }
             }
-        }
         }
 
         private sealed class HtReverseMrpReader

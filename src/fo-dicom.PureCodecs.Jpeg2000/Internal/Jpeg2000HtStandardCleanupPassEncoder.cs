@@ -266,14 +266,33 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return new QuadInfo(rho, u, eps, e1, e3, s0, s1, s2, s3);
         }
 
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        private static readonly byte[] SampleExponents = CreateSampleExponents();
+
+        private static byte[] CreateSampleExponents()
+        {
+            var exponents = new byte[1024];
+            for (var i = 1; i < exponents.Length; i++)
+            {
+                exponents[i] = (byte)(32 - Jpeg2000BitPlaneMath.CountLeadingZeros((uint)(2 * i - 1)));
+            }
+
+            return exponents;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int SampleExponent(int coefficient, int bitPlane, out uint magSgn)
         {
             var sample = unchecked((uint)coefficient);
             var magnitude = ((sample + sample) >> bitPlane) & ~1u;
-            // Only significant samples use MagSgn. The half-step gives zero an exponent
-            // of -1 and keeps every positive magnitude in the same bin as magnitude - 1.
             magSgn = unchecked(magnitude - 2 + (sample >> 31));
+            var index = magnitude >> 1;
+            var exponents = SampleExponents;
+            if (index < (uint)exponents.Length)
+            {
+                return exponents[index];
+            }
+
+            // The half-step lies in the same exponent bin as magnitude - 1.
             var bits = (ulong)BitConverter.DoubleToInt64Bits(magnitude - 0.5);
             return (int)((bits >> 52) & 0x7FF) - 1022;
         }

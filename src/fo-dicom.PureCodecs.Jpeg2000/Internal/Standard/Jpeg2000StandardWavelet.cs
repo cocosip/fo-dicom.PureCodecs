@@ -121,29 +121,31 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     var highRows = height >> 1;
                     for (var y = 0; y < highRows; y++)
                     {
-                        var even = 2 * y * stride;
-                        var high = (lowRows + y) * width;
+                        var evenOffset = 2 * y * stride;
+                        var even = data.AsSpan(evenOffset, width);
+                        var odd = data.AsSpan(evenOffset + stride, width);
+                        var high = work.AsSpan((lowRows + y) * width, width);
                         if (2 * y + 2 == height)
                         {
-                            for (var x = 0; x < width; x++)
-                                work[high + x] = data[even + stride + x] - data[even + x];
+                            for (var x = 0; x < high.Length; x++)
+                                high[x] = odd[x] - even[x];
                         }
                         else
                         {
-                            var next = even + 2 * stride;
-                            for (var x = 0; x < width; x++)
-                                work[high + x] = data[even + stride + x] - ((data[even + x] + data[next + x]) >> 1);
+                            var next = data.AsSpan(evenOffset + 2 * stride, width);
+                            for (var x = 0; x < high.Length; x++)
+                                high[x] = odd[x] - ((even[x] + next[x]) >> 1);
                         }
                     }
 
                     for (var y = 0; y < lowRows; y++)
                     {
-                        var even = 2 * y * stride;
-                        var low = y * width;
-                        var prior = (lowRows + Math.Max(0, y - 1)) * width;
-                        var next = (lowRows + Math.Min(y, highRows - 1)) * width;
-                        for (var x = 0; x < width; x++)
-                            work[low + x] = data[even + x] + ((work[prior + x] + work[next + x] + 2) >> 2);
+                        var even = data.AsSpan(2 * y * stride, width);
+                        var low = work.AsSpan(y * width, width);
+                        var prior = work.AsSpan((lowRows + Math.Max(0, y - 1)) * width, width);
+                        var next = work.AsSpan((lowRows + Math.Min(y, highRows - 1)) * width, width);
+                        for (var x = 0; x < low.Length; x++)
+                            low[x] = even[x] + ((prior[x] + next[x] + 2) >> 2);
                     }
 
                     for (var y = 0; y < height; y++)
@@ -198,36 +200,40 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     var highRows = height >> 1;
                     for (var y = 0; y < lowRows; y++)
                     {
-                        var even = 2 * y * stride;
-                        var low = y * width;
+                        var even = data.AsSpan(2 * y * stride, width);
+                        var low = work.AsSpan(y * width, width);
                         var prior = (lowRows + Math.Max(0, y - 1)) * width;
                         var next = (lowRows + Math.Min(y, highRows - 1)) * width;
+                        var nextHigh = work.AsSpan(next, width);
                         if (prior == next)
                         {
-                            for (var x = 0; x < width; x++)
-                                data[even + x] = work[low + x] - ((work[next + x] + 1) >> 1);
+                            for (var x = 0; x < even.Length; x++)
+                                even[x] = low[x] - ((nextHigh[x] + 1) >> 1);
                         }
                         else
                         {
-                            for (var x = 0; x < width; x++)
-                                data[even + x] = work[low + x] - ((work[prior + x] + work[next + x] + 2) >> 2);
+                            var priorHigh = work.AsSpan(prior, width);
+                            for (var x = 0; x < even.Length; x++)
+                                even[x] = low[x] - ((priorHigh[x] + nextHigh[x] + 2) >> 2);
                         }
                     }
 
                     for (var y = 0; y < highRows; y++)
                     {
-                        var even = 2 * y * stride;
-                        var high = (lowRows + y) * width;
+                        var evenOffset = 2 * y * stride;
+                        var even = data.AsSpan(evenOffset, width);
+                        var odd = data.AsSpan(evenOffset + stride, width);
+                        var high = work.AsSpan((lowRows + y) * width, width);
                         if (2 * y + 2 == height)
                         {
-                            for (var x = 0; x < width; x++)
-                                data[even + stride + x] = work[high + x] + data[even + x];
+                            for (var x = 0; x < odd.Length; x++)
+                                odd[x] = high[x] + even[x];
                         }
                         else
                         {
-                            var next = even + 2 * stride;
-                            for (var x = 0; x < width; x++)
-                                data[even + stride + x] = work[high + x] + ((data[even + x] + data[next + x]) >> 1);
+                            var next = data.AsSpan(evenOffset + 2 * stride, width);
+                            for (var x = 0; x < odd.Length; x++)
+                                odd[x] = high[x] + ((even[x] + next[x]) >> 1);
                         }
                     }
 

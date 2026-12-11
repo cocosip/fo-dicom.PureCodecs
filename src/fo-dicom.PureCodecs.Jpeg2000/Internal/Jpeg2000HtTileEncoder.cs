@@ -30,6 +30,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             var encodedComponents = new List<List<List<Jpeg2000EncodedBlock>>>(planes.Length);
             var geometry = CreateBlockGeometry(pixelData, codingBitDepth, decompositionLevels);
             var exponents = Jpeg2000ReversibleBiboGains.CreateReversibleExponentBits(codingBitDepth, planes.Length == 3, decompositionLevels);
+            var scaled = ArrayPool<int>.Shared.Rent(CodeBlockWidth * CodeBlockHeight);
             try
             {
                 for (var i = 0; i < planes.Length; i++)
@@ -41,11 +42,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 foreach (var plane in planes)
                 {
                     Jpeg2000StandardWavelet.Forward53InPlace(plane, width, height, decompositionLevels, 0, 0);
-                    encodedComponents.Add(BuildHtCodeBlocksByResolution(plane, width, geometry, exponents));
+                    encodedComponents.Add(BuildHtCodeBlocksByResolution(plane, width, geometry, exponents, scaled));
                 }
             }
             finally
             {
+                ArrayPool<int>.Shared.Return(scaled);
                 foreach (var plane in planes)
                 {
                     if (plane != null) { ArrayPool<int>.Shared.Return(plane); }
@@ -72,6 +74,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             var planes = new float[pixelData.SamplesPerPixel][];
             var encodedComponents = new List<List<List<Jpeg2000EncodedBlock>>>(planes.Length);
             var geometry = CreateBlockGeometry(pixelData, codingBitDepth, decompositionLevels);
+            var quantization = new (int MissingBits, int Threshold, float InverseDelta)[(3 * decompositionLevels) + 1];
+            for (var i = 0; i < quantization.Length; i++)
+            {
+                var step = encodedSteps[Math.Min(i, encodedSteps.Length - 1)];
+                var orientation = i == 0 ? 0 : ((i - 1) % 3) + 1;
+                var kMax = Jpeg2000HtIrreversibleQuantization.Kmax(step, guardBits: 1);
+                var delta = Jpeg2000HtIrreversibleQuantization.DecodeDelta(step, orientation, kMax);
+                var missingBits = Math.Max(0, kMax - 1);
+                quantization[i] = (missingBits, 1 << (30 - missingBits), delta > 0 ? 1.0f / (float)delta : 1.0f);
+            }
+
+            var scaled = ArrayPool<int>.Shared.Rent(CodeBlockWidth * CodeBlockHeight);
             try
             {
                 for (var i = 0; i < planes.Length; i++)
@@ -83,11 +97,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 foreach (var plane in planes)
                 {
                     Jpeg2000StandardIrreversibleWavelet.Forward97InPlace(plane, width, height, decompositionLevels);
-                    encodedComponents.Add(BuildHtIrreversibleCodeBlocksByResolution(plane, width, geometry, decompositionLevels, encodedSteps));
+                    encodedComponents.Add(BuildHtIrreversibleCodeBlocksByResolution(plane, width, geometry, quantization, scaled));
                 }
             }
             finally
             {
+                ArrayPool<int>.Shared.Return(scaled);
                 foreach (var plane in planes)
                 {
                     if (plane != null) { ArrayPool<float>.Shared.Return(plane); }
@@ -408,27 +423,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
         private readonly Jpeg2000HtStandardCleanupPassEncoder _cleanup = new Jpeg2000HtStandardCleanupPassEncoder();
 
-        private List<List<Jpeg2000EncodedBlock>> BuildHtCodeBlocksByResolution(int[] coefficients, int width, Jpeg2000StandardComponent component, int[] exponents)
+        private List<List<Jpeg2000EncodedBlock>> BuildHtCodeBlocksByResolution(int[] coefficients, int width,
+            Jpeg2000StandardComponent component, int[] exponents, int[] scaled)
         {
             return Jpeg2000BlockProcessing.Encode(component, (block, band, resolution, precinct) =>
             {
                 var kMax = exponents[Jpeg2000QuantizationTable.SubbandIndex(resolution, band.Orientation)] - 1;
                 var missingMostSignificantBits = kMax - 1;
                 var shift = 31 - kMax;
-                byte[] data;
-                var scaled = ArrayPool<int>.Shared.Rent(block.Width * block.Height);
-                try
-                {
-                    var significant = ToReversibleSignMagnitudeBlock(
-                        coefficients, block.Y0 * width + block.X0, width, block.Width, block.Height, shift, scaled);
-                    data = significant
-                        ? _cleanup.EncodeBlock(scaled, block.Width, block.Height, missingMostSignificantBits)
-                        : Array.Empty<byte>();
-                }
-                finally
-                {
-                    ArrayPool<int>.Shared.Return(scaled);
-                }
+                var significant = ToReversibleSignMagnitudeBlock(
+                    coefficients, block.Y0 * width + block.X0, width, block.Width, block.Height, shift, scaled);
+                var data = significant
+                    ? _cleanup.EncodeBlock(scaled, block.Width, block.Height, missingMostSignificantBits)
+                    : Array.Empty<byte>();
 
                 return new Jpeg2000EncodedBlock(
                     block.LocalX,
@@ -438,8 +445,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     data.Length == 0 ? 0 : missingMostSignificantBits,
                     data.Length == 0 ? 0 : 1,
                     data,
-                    data.Length == 0 ? Array.Empty<int>() : new[] { data.Length },
-                    data.Length == 0 ? Array.Empty<byte[]>() : new[] { data },
+                    Array.Empty<int>(),
+                    Array.Empty<byte[]>(),
                     resolution,
                     block.Orientation,
                     precinct);
@@ -477,6 +484,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     var sign = value < 0 ? int.MinValue : 0;
                     scaled[target + x] = sign | (Math.Abs(value) << shift);
                 }
+
             }
 
             if (!Vector.EqualsAll(overflow, Vector<int>.Zero))
@@ -487,32 +495,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return combined != 0 || !Vector.EqualsAll(vectorCombined, Vector<int>.Zero);
         }
 
-        private List<List<Jpeg2000EncodedBlock>> BuildHtIrreversibleCodeBlocksByResolution(float[] coefficients, int width, Jpeg2000StandardComponent component, int decompositionLevels, ushort[] encodedSteps)
+        private List<List<Jpeg2000EncodedBlock>> BuildHtIrreversibleCodeBlocksByResolution(float[] coefficients, int width,
+            Jpeg2000StandardComponent component, (int MissingBits, int Threshold, float InverseDelta)[] quantization, int[] scaled)
         {
             return Jpeg2000BlockProcessing.Encode(component, (block, band, resolution, precinct) =>
             {
-                var stepIndex = Jpeg2000QuantizationTable.SubbandIndex(resolution, band.Orientation);
-                var encodedStep = stepIndex >= 0 && stepIndex < encodedSteps.Length ? encodedSteps[stepIndex] : encodedSteps[encodedSteps.Length - 1];
-                var kMax = Jpeg2000HtIrreversibleQuantization.Kmax(encodedStep, guardBits: 1);
-                var delta = Jpeg2000HtIrreversibleQuantization.DecodeDelta(encodedStep, band.Orientation, kMax);
-                var deltaInv = delta > 0 ? 1.0f / (float)delta : 1.0f;
-                var missingMostSignificantBits = Math.Max(0, kMax - 1);
-                var threshold = 1u << (30 - missingMostSignificantBits);
-                byte[] data;
-                var scaled = ArrayPool<int>.Shared.Rent(block.Width * block.Height);
-                try
-                {
-                    var significant = Jpeg2000HtIrreversibleQuantization.ToSignMagnitudeBlock(
-                        coefficients, block.Y0 * width + block.X0, width, block.Width, block.Height,
-                        deltaInv, scaled, (int)threshold);
-                    data = significant
-                        ? _cleanup.EncodeBlock(scaled, block.Width, block.Height, missingMostSignificantBits)
-                        : Array.Empty<byte>();
-                }
-                finally
-                {
-                    ArrayPool<int>.Shared.Return(scaled);
-                }
+                var (missingMostSignificantBits, threshold, deltaInv) =
+                    quantization[Jpeg2000QuantizationTable.SubbandIndex(resolution, band.Orientation)];
+                var significant = Jpeg2000HtIrreversibleQuantization.ToSignMagnitudeBlock(
+                    coefficients, block.Y0 * width + block.X0, width, block.Width, block.Height,
+                    deltaInv, scaled, threshold);
+                var data = significant
+                    ? _cleanup.EncodeBlock(scaled, block.Width, block.Height, missingMostSignificantBits)
+                    : Array.Empty<byte>();
 
                 return new Jpeg2000EncodedBlock(
                     block.LocalX,
@@ -522,8 +517,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     data.Length == 0 ? 0 : missingMostSignificantBits,
                     data.Length == 0 ? 0 : 1,
                     data,
-                    data.Length == 0 ? Array.Empty<int>() : new[] { data.Length },
-                    data.Length == 0 ? Array.Empty<byte[]>() : new[] { data },
+                    Array.Empty<int>(),
+                    Array.Empty<byte[]>(),
                     resolution,
                     block.Orientation,
                     precinct);

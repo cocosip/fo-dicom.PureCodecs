@@ -47,7 +47,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         /// that cannot code anything while still producing the identical code-block segment.
         /// </summary>
         private readonly int[] _stripeSignificant;
-        private readonly int[] _stripeNeighborSignificant;
         private readonly int _generatorOrientation;
         private readonly byte _codeBlockStyle;
         private readonly double _distortionScale;
@@ -86,7 +85,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             _data = new int[(width + 2) * (height + 2)];
             _flags = new uint[(width + 2) * (height + 2)];
             _stripeSignificant = new int[(height + 3) / 4];
-            _stripeNeighborSignificant = new int[(height + 3) / 4];
         }
 
         public byte[] Encode(int[] data, int passCount)
@@ -96,7 +94,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public byte[] Encode(int[] data, int passCount, out int[] passLengths)
         {
-            return Encode(data, passCount, out passLengths, out _);
+            var maxBitPlane = PrepareBlock(data, 0, _width);
+            return EncodePreparedBlock(maxBitPlane, passCount, out passLengths, out _);
         }
 
         public byte[] Encode(int[] data, int passCount, out int[] passLengths, out byte[][] passSnapshots)
@@ -107,16 +106,23 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         public byte[] Encode(int[] data, int passCount, out int[] passLengths, out byte[][] passSnapshots, out double[] passDistortions)
         {
             var maxBitPlane = PrepareBlock(data, 0, _width);
-            return EncodePreparedBlock(maxBitPlane, passCount, out passLengths, out passSnapshots, out passDistortions);
+            var encoded = EncodePreparedBlock(maxBitPlane, passCount, out passLengths, out passDistortions);
+            passSnapshots = passLengths.Length == 0 ? Array.Empty<byte[]>() : new byte[passLengths.Length][];
+            for (var pass = 0; pass < passSnapshots.Length; pass++)
+            {
+                passSnapshots[pass] = Array.Empty<byte>();
+            }
+
+            return encoded;
         }
 
         public byte[] EncodeFromPlane(int[] coefficients, int offset, int stride,
-            out int bitCount, out int[] passLengths, out byte[][] passSnapshots, out double[] passDistortions)
+            out int bitCount, out int[] passLengths, out double[] passDistortions)
         {
             var maxBitPlane = PrepareBlock(coefficients, offset, stride);
             bitCount = Math.Max(0, maxBitPlane + 1 - 6);
             var passCount = bitCount == 0 ? 0 : (bitCount * 3) - 2;
-            return EncodePreparedBlock(maxBitPlane, passCount, out passLengths, out passSnapshots, out passDistortions);
+            return EncodePreparedBlock(maxBitPlane, passCount, out passLengths, out passDistortions);
         }
 
         private int PrepareBlock(int[] data, int offset, int stride)
@@ -125,7 +131,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             {
                 Array.Clear(_flags, 0, _flags.Length);
                 Array.Clear(_stripeSignificant, 0, _stripeSignificant.Length);
-                Array.Clear(_stripeNeighborSignificant, 0, _stripeNeighborSignificant.Length);
             }
 
             var maxMagnitude = 0;
@@ -146,19 +151,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         }
 
         private byte[] EncodePreparedBlock(int maxBitPlane, int passCount,
-            out int[] passLengths, out byte[][] passSnapshots, out double[] passDistortions)
+            out int[] passLengths, out double[] passDistortions)
         {
             if (maxBitPlane < 0 || passCount <= 0)
             {
                 passLengths = Array.Empty<int>();
-                passSnapshots = Array.Empty<byte[]>();
                 passDistortions = Array.Empty<double>();
                 return Array.Empty<byte>();
             }
 
             var actualPassCount = Math.Min(passCount, 1 + (maxBitPlane * 3));
             passLengths = new int[actualPassCount];
-            passSnapshots = new byte[actualPassCount][];
             passDistortions = new double[actualPassCount];
             _mq = new Jpeg2000StandardMqEncoder(19);
             ResetMqContexts();
@@ -195,7 +198,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 }
 
                 passLengths[pass] = Mq.CurrentLength + 3;
-                passSnapshots[pass] = Array.Empty<byte>();
                 var jpeg2000BitPlane = Math.Max(0, _bitPlane - 6);
                 passDistortions[pass] = (pass == 0 ? 0.0 : passDistortions[pass - 1]) + GetWeightedMseDecrease(_normalizedMseDecrease, jpeg2000BitPlane);
                 pass++;
@@ -234,16 +236,20 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var bitPlane = _bitPlane;
             var visit = (uint)(bitPlane + 1) << VisitShift;
             var mq = Mq;
-            var stripes = _stripeNeighborSignificant;
-            for (var stripe = 0; stripe < height; stripe += 4)
+            var stripes = _stripeSignificant;
+            for (var stripeIndex = 0; stripeIndex < stripes.Length; stripeIndex++)
             {
-                if (stripes[stripe >> 2] == 0)
+                var stripe = 4 * stripeIndex;
+                var rows = Math.Min(4, height - stripe);
+                var significantCount = stripes[stripeIndex];
+                if (significantCount == rows * width)
                 {
                     continue;
                 }
 
-                var rows = height - stripe < 4 ? height - stripe : 4;
-                if (_stripeSignificant[stripe >> 2] == rows * width)
+                if (significantCount == 0
+                    && (stripeIndex == 0 || stripes[stripeIndex - 1] == 0)
+                    && (stripeIndex + 1 == stripes.Length || stripes[stripeIndex + 1] == 0))
                 {
                     continue;
                 }
@@ -400,18 +406,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var signEntry = _signCodingTables[(int)(((flags >> 4) & 0x0F) | ((flags >> 9) & 0xF0))];
             Mq.Encode(signBit ^ (signEntry >> 8), signEntry & 0xFF);
             _flags[index] = flags | Significant;
-            var stripe = y >> 2;
-            _stripeSignificant[stripe]++;
-            _stripeNeighborSignificant[stripe] = 1;
-            if (stripe > 0)
-            {
-                _stripeNeighborSignificant[stripe - 1] = 1;
-            }
-
-            if (stripe + 1 < _stripeNeighborSignificant.Length)
-            {
-                _stripeNeighborSignificant[stripe + 1] = 1;
-            }
+            _stripeSignificant[y >> 2]++;
 
             UpdateNeighbors(y, index);
         }
@@ -479,23 +474,23 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             return scaled * scaled * normalizedMseDecrease / 8192.0;
         }
 
+        private static readonly double[] DwtNorm53Low = { 1.000, 1.500, 2.750, 5.375, 10.68, 21.34, 42.67, 85.33, 170.7, 341.3 };
+        private static readonly double[] DwtNorm53Diagonal = { .7186, .9218, 1.586, 3.043, 6.019, 12.01, 24.00, 47.97, 95.93 };
+        private static readonly double[] DwtNorm53Mixed = { 1.038, 1.592, 2.919, 5.703, 11.33, 22.64, 45.25, 90.48, 180.9 };
+
         private static double DwtNorm53(int level, int orientation)
         {
-            var values = orientation == 0
-                ? new[] { 1.000, 1.500, 2.750, 5.375, 10.68, 21.34, 42.67, 85.33, 170.7, 341.3 }
-                : orientation == 3
-                    ? new[] { .7186, .9218, 1.586, 3.043, 6.019, 12.01, 24.00, 47.97, 95.93 }
-                    : new[] { 1.038, 1.592, 2.919, 5.703, 11.33, 22.64, 45.25, 90.48, 180.9 };
+            var values = orientation == 0 ? DwtNorm53Low : orientation == 3 ? DwtNorm53Diagonal : DwtNorm53Mixed;
             return values[Math.Min(Math.Max(level, 0), values.Length - 1)];
         }
 
+        private static readonly double[] DwtNorm97Low = { 1.000, 1.965, 4.177, 8.403, 16.90, 33.84, 67.69, 135.3, 270.6, 540.9 };
+        private static readonly double[] DwtNorm97Diagonal = { 2.080, 3.865, 8.307, 17.18, 34.71, 69.59, 139.3, 278.6, 557.2 };
+        private static readonly double[] DwtNorm97Mixed = { 2.022, 3.989, 8.355, 17.04, 34.27, 68.63, 137.3, 274.6, 549.0 };
+
         private static double DwtNorm97(int level, int orientation)
         {
-            var values = orientation == 0
-                ? new[] { 1.000, 1.965, 4.177, 8.403, 16.90, 33.84, 67.69, 135.3, 270.6, 540.9 }
-                : orientation == 3
-                    ? new[] { 2.080, 3.865, 8.307, 17.18, 34.71, 69.59, 139.3, 278.6, 557.2 }
-                    : new[] { 2.022, 3.989, 8.355, 17.04, 34.27, 68.63, 137.3, 274.6, 549.0 };
+            var values = orientation == 0 ? DwtNorm97Low : orientation == 3 ? DwtNorm97Diagonal : DwtNorm97Mixed;
             return values[Math.Min(Math.Max(level, 0), values.Length - 1)];
         }
 
@@ -798,49 +793,28 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         {
             var entry = _contexts[context];
             var qe = entry & 0x7FFF;
-            if (bit == (int)((entry >> 15) & 1))
+            var a = _a - qe;
+            var lps = bit == (int)((entry >> 15) & 1) ? 0u : 1u;
+            if (((a >> 15) & (lps ^ 1u)) != 0)
             {
-                _a -= qe;
-                if (_a >= 0x8000)
-                {
-                    _c += qe;
-                    return;
-                }
+                _a = a;
+                _c += qe;
+                return;
+            }
 
-                if (_a < qe)
-                {
-                    _a = qe;
-                }
-                else
-                {
-                    _c += qe;
-                }
-
-                _contexts[context] = ContextTable[(byte)(entry >> 16)];
-                // The larger half of a normalized interval always needs just one shift.
+            // The upper interval encodes the MPS unless the interval sizes are exchanged.
+            var exchange = a < qe ? 1u : 0u;
+            var upperMask = unchecked(0u - (1u ^ exchange ^ lps));
+            _a = (a & upperMask) | (qe & ~upperMask);
+            _c += qe & upperMask;
+            _contexts[context] = ContextTable[(byte)(entry >> (16 + (int)(lps << 3)))];
+            if (_a >= 0x4000)
+            {
                 ShiftOne();
             }
             else
             {
-                _a -= qe;
-                if (_a < qe)
-                {
-                    _c += qe;
-                }
-                else
-                {
-                    _a = qe;
-                }
-
-                _contexts[context] = ContextTable[entry >> 24];
-                if (_a >= 0x4000)
-                {
-                    ShiftOne();
-                }
-                else
-                {
-                    ShiftInterval(Jpeg2000BitPlaneMath.CountLeadingZeros(_a) - 16);
-                }
+                ShiftInterval(Jpeg2000BitPlaneMath.CountLeadingZeros(_a) - 16);
             }
         }
 

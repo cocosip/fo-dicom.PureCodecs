@@ -41,6 +41,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             {
                 layerRates = null;
             }
+
             ApplyForwardLevelShift(components, precision, isSigned);
 
             var irreversibleSteps = irreversible ? Jpeg2000QuantizationTable.CreateIrreversibleSteps(DefaultLevels, DefaultIrreversibleQuality) : Array.Empty<double>();
@@ -565,7 +566,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     ResolveMctNorm(componentIndex, mctNorms),
                     reversible ? Tier1FractionalBits : 0)
                     .EncodeFromPlane(coefficients, block.Y0 * width + block.X0, width,
-                        out var bitCount, out var passLengths, out var passSnapshots, out var passDistortions);
+                        out var bitCount, out var passLengths, out var passDistortions);
             return new Jpeg2000EncodedBlock(
                 block.LocalX,
                 block.LocalY,
@@ -575,7 +576,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 passLengths.Length,
                 data,
                 passLengths,
-                passSnapshots,
+                Array.Empty<byte[]>(),
                 passDistortions,
                 resolution,
                 block.Orientation,
@@ -872,21 +873,39 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private static int[][] ReadComponentSamples(byte[] frame, int samplesPerPixel, int bitsAllocated, int bitsStored, bool isSigned, bool encodeSignedAsUnsigned)
         {
-            var interleaved = ReadSamples(frame, bitsAllocated, bitsStored, isSigned, encodeSignedAsUnsigned);
-            if (samplesPerPixel == 1) { return new[] { interleaved }; }
-            var pixelCount = interleaved.Length / samplesPerPixel;
-            var components = new int[samplesPerPixel][];
-            for (var component = 0; component < samplesPerPixel; component++)
+            if (samplesPerPixel == 1)
             {
-                components[component] = new int[pixelCount];
+                return new[] { ReadSamples(frame, bitsAllocated, bitsStored, isSigned, encodeSignedAsUnsigned) };
             }
 
-            for (var pixel = 0; pixel < pixelCount; pixel++)
+            var bytesPerSample = bitsAllocated / 8;
+            var pixelStride = bytesPerSample * samplesPerPixel;
+            var pixelCount = frame.Length / pixelStride;
+            var mask = (1 << bitsStored) - 1;
+            // Toggling and subtracting the stored sign bit sign-extends signed samples.
+            var signBit = isSigned && !encodeSignedAsUnsigned ? 1 << (bitsStored - 1) : 0;
+            var components = new int[samplesPerPixel][];
+            for (var component = 0; component < components.Length; component++)
             {
-                for (var component = 0; component < samplesPerPixel; component++)
+                var samples = new int[pixelCount];
+                var offset = component * bytesPerSample;
+                if (bytesPerSample == 1)
                 {
-                    components[component][pixel] = interleaved[(pixel * samplesPerPixel) + component];
+                    for (var pixel = 0; pixel < pixelCount; pixel++, offset += pixelStride)
+                    {
+                        samples[pixel] = ((frame[offset] & mask) ^ signBit) - signBit;
+                    }
                 }
+                else
+                {
+                    for (var pixel = 0; pixel < pixelCount; pixel++, offset += pixelStride)
+                    {
+                        var value = frame[offset] | (frame[offset + 1] << 8);
+                        samples[pixel] = ((value & mask) ^ signBit) - signBit;
+                    }
+                }
+
+                components[component] = samples;
             }
 
             return components;

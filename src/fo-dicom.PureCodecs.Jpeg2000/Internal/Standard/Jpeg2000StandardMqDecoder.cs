@@ -79,17 +79,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public Jpeg2000StandardMqDecoder(byte[] data, int contextCount)
         {
-            _data = new byte[(data?.Length ?? 0) + 2];
-            if (data != null)
-            {
-                System.Buffer.BlockCopy(data, 0, _data, 0, data.Length);
-            }
-
-            _data[_data.Length - 2] = 0xFF;
-            _data[_data.Length - 1] = 0xFF;
+            _data = data ?? Array.Empty<byte>();
             _contexts = new uint[contextCount];
             ResetContexts();
-            _c = (ulong)_data[0] << 48;
+            _c = (ulong)(_data.Length == 0 ? 0xFF : _data[0]) << 48;
             ByteIn();
             _c <<= 7;
             _ct -= 7;
@@ -132,29 +125,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var qe = (uint)(ushort)state;
             var a = _a - qe;
             var mps = (int)(state >> 31);
-            bool lps;
             var threshold = (ulong)qe << 48;
-            if (_c >= threshold)
+            var upper = _c >= threshold ? 1u : 0u;
+            _c -= threshold & unchecked(0UL - upper);
+            if (((a >> 15) & upper) != 0)
             {
-                _c -= threshold;
-                if (a >= 0x8000)
-                {
-                    _a = a;
-                    return mps;
-                }
-
-                lps = a < qe;
-            }
-            else
-            {
-                lps = a >= qe;
-                a = qe;
+                _a = a;
+                return mps;
             }
 
-            var next = lps ? (byte)(state >> 16) : (byte)(state >> 24);
+            // The two intervals exchange their symbol meanings when A - Qe is below Qe.
+            var lps = (a >= qe ? 1 : 0) ^ (int)upper;
+            var next = (byte)(state >> (24 - (lps << 3)));
             state = States[next];
-            Renorm(a);
-            return lps ? mps ^ 1 : mps;
+            Renorm(upper != 0 ? a : qe);
+            return mps ^ lps;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -189,8 +174,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private void ByteIn()
         {
             var position = _position;
-            var next = _data[position + 1];
-            if (_data[position] == 0xFF)
+            // At the end of a segment the decoder reads an implicit 0xFF marker.
+            var next = position + 1 < _data.Length ? _data[position + 1] : 0xFF;
+            if (position == _data.Length || _data[position] == 0xFF)
             {
                 if (next > 0x8F)
                 {

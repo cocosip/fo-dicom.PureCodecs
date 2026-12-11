@@ -18,15 +18,16 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private const uint Neighborhood = 0x1FF;
         private const uint StripeNeighborhood = (1u << 18) - 1;
         private const int VisitedShift = 18;
+        private const uint VisitedRows = 15u << VisitedShift;
         private const int RefinedShift = 22;
         private const int SignShift = 26;
 
-        private readonly int _width;
-        private readonly int _height;
-        private readonly int _stride;
-        private readonly int[] _data;
-        private readonly uint[] _flags;
-        private readonly byte[] _zeroCoding;
+        private int _width;
+        private int _height;
+        private int _stride;
+        private int[] _data = Array.Empty<int>();
+        private uint[] _flags = Array.Empty<uint>();
+        private byte[] _zeroCoding = Array.Empty<byte>();
         private readonly byte _codeBlockStyle;
         private static readonly byte[][] ZeroCodingContexts = BuildZeroCodingContexts();
         private static readonly int[] SignCodingTables = BuildSignCodingTables();
@@ -36,13 +37,36 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public Jpeg2000StandardTier1Decoder(int width, int height, int orientation, byte codeBlockStyle)
         {
+            _codeBlockStyle = codeBlockStyle;
+            ResetBlock(width, height, orientation);
+        }
+
+        // The frame decoder consumes the current coefficients before resetting the workspace.
+        public void ResetBlock(int width, int height, int orientation)
+        {
             _width = width;
             _height = height;
             _stride = width + 2;
             _zeroCoding = ZeroCodingContexts[orientation == 1 ? 2 : orientation == 2 ? 1 : orientation];
-            _codeBlockStyle = codeBlockStyle;
-            _data = new int[width * height];
-            _flags = new uint[_stride * (((height + 3) / 4) + 2)];
+            var sampleCount = width * height;
+            var flagCount = _stride * (((height + 3) / 4) + 2);
+            if (_data.Length < sampleCount)
+            {
+                _data = new int[sampleCount];
+            }
+            else
+            {
+                Array.Clear(_data, 0, sampleCount);
+            }
+
+            if (_flags.Length < flagCount)
+            {
+                _flags = new uint[flagCount];
+            }
+            else
+            {
+                Array.Clear(_flags, 0, flagCount);
+            }
         }
 
         public int[] Decode(byte[] bytes, int passCount, int bitPlaneCount)
@@ -86,12 +110,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             var thresholdShift = preserveFractionalBits ? roiShift + Tier1FractionalBits : roiShift;
             if (thresholdShift >= 31)
             {
-                Array.Clear(result, 0, result.Length);
+                Array.Clear(result, 0, _width * _height);
                 return result;
             }
 
             var threshold = 1 << thresholdShift;
-            for (var index = 0; index < result.Length; index++)
+            var sampleCount = _width * _height;
+            for (var index = 0; index < sampleCount; index++)
             {
                 var value = result[index];
                 var magnitude = Math.Abs((long)value);
@@ -135,7 +160,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
                 _mq = new Jpeg2000StandardMqDecoder(segment.Data, 19);
                 ResetMqContexts();
-                _raw = new Jpeg2000RawBitReader(segment.Data);
+                _raw = (_codeBlockStyle & 1) != 0 ? new Jpeg2000RawBitReader(segment.Data) : null;
                 for (var segmentPass = 0; segmentPass < segment.PassCount && _bitPlane >= 0; segmentPass++)
                 {
                     var raw = IsLazyPass(_bitPlane, maxBitPlane, passType);
@@ -190,7 +215,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             _mq = new Jpeg2000StandardMqDecoder(bytes, 19);
             ResetMqContexts();
-            _raw = new Jpeg2000RawBitReader(bytes);
+            _raw = (_codeBlockStyle & 1) != 0 ? new Jpeg2000RawBitReader(bytes) : null;
 
             var pass = 0;
             var passType = 2;
@@ -277,7 +302,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             column |= 1u << (VisitedShift + row);
             if ((raw ? Raw.ReadBit() : mq.Decode(_zeroCoding[window])) != 0)
             {
-                SetSignificant(ref column, index, row, offset, raw);
+                SetSignificant(ref column, index, row, offset, mq, raw);
             }
         }
 
@@ -313,9 +338,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         continue;
                     }
 
-                    // Collect the four window centers into the same row positions as the visited flags.
-                    var significant = ((column >> 4) & 1) | ((column >> 6) & 2)
-                        | ((column >> 8) & 4) | ((column >> 10) & 8);
+                    var significant = SignificantRows(column);
                     var eligible = significant & validRows & ~(column >> VisitedShift);
                     if ((eligible & 1) != 0) { Refine(column, offset, 0, mq, raw, half); }
                     if ((eligible & 2) != 0) { Refine(column, offset + width, 1, mq, raw, half); }
@@ -348,14 +371,22 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         {
             var mq = Mq;
             var flags = _flags;
+            var width = _width;
             for (var y = 0; y < _height; y += 4)
             {
                 var rows = Math.Min(4, _height - y);
+                var validRows = (1u << rows) - 1;
                 var first = ((y / 4) + 1) * _stride + 1;
-                for (var x = 0; x < _width; x++)
+                for (var x = 0; x < width; x++)
                 {
                     var index = first + x;
                     var column = flags[index];
+                    if ((column & (AllCenters | VisitedRows)) == AllCenters)
+                    {
+                        continue;
+                    }
+
+                    var offset = y * width + x;
                     var row = 0;
                     if (column == 0 && rows == 4)
                     {
@@ -365,49 +396,61 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         }
 
                         row = (mq.Decode(ContextUniform) << 1) | mq.Decode(ContextUniform);
-                        SetSignificant(ref column, index, row, (y + row) * _width + x, raw: false);
+                        SetSignificant(ref column, index, row, offset + row * width, mq, raw: false);
                         row++;
                     }
 
-                    if ((column & AllCenters) != AllCenters)
-                    {
-                        for (; row < rows; row++)
-                        {
-                            var window = (column >> (3 * row)) & Neighborhood;
-                            if ((window & Center) == 0 && (column & (1u << (VisitedShift + row))) == 0
-                                && mq.Decode(_zeroCoding[window]) != 0)
-                            {
-                                SetSignificant(ref column, index, row, (y + row) * _width + x, raw: false);
-                            }
-                        }
-                    }
+                    var eligible = (validRows & (15u << row)) & ~(SignificantRows(column) | (column >> VisitedShift));
+                    if ((eligible & 1) != 0) { DecodeCleanupSample(ref column, index, offset, 0, mq); }
+                    if ((eligible & 2) != 0) { DecodeCleanupSample(ref column, index, offset + width, 1, mq); }
+                    if ((eligible & 4) != 0) { DecodeCleanupSample(ref column, index, offset + 2 * width, 2, mq); }
+                    if ((eligible & 8) != 0) { DecodeCleanupSample(ref column, index, offset + 3 * width, 3, mq); }
 
-                    flags[index] = column & ~(15u << VisitedShift);
+                    flags[index] = column & ~VisitedRows;
                 }
             }
         }
 
-        private void SetSignificant(ref uint column, int index, int row, int dataIndex, bool raw)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static uint SignificantRows(uint column)
+        {
+            // Align the four significance centers with the four visited rows.
+            return ((column >> 4) & 1) | ((column >> 6) & 2) | ((column >> 8) & 4) | ((column >> 10) & 8);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void DecodeCleanupSample(ref uint column, int index, int offset, int row, Jpeg2000StandardMqDecoder mq)
+        {
+            var window = (column >> (3 * row)) & Neighborhood;
+            if (mq.Decode(_zeroCoding[window]) != 0)
+            {
+                SetSignificant(ref column, index, row, offset, mq, raw: false);
+            }
+        }
+
+        private void SetSignificant(ref uint column, int index, int row, int dataIndex, Jpeg2000StandardMqDecoder mq, bool raw)
         {
             var flags = _flags;
+            ref var left = ref flags[index - 1];
+            ref var right = ref flags[index + 1];
             var window = column >> (3 * row);
             var signBits = column >> (SignShift + row);
             var horizontalShift = SignShift + row + 1;
             // Cardinal significance bits occupy 1, 3, 5, 7 in the sign-context index.
             // The corresponding signs occupy 4 (north), 0 (west), 2 (east), 6 (south).
             var lookup = (window & 0xAA) | ((signBits & 1) << 4) | ((signBits & 4) << 4)
-                | ((flags[index - 1] >> horizontalShift) & 1)
-                | (((flags[index + 1] >> horizontalShift) & 1) << 2);
+                | ((left >> horizontalShift) & 1)
+                | (((right >> horizontalShift) & 1) << 2);
             var entry = SignCodingTables[lookup];
-            var sign = raw ? Raw.ReadBit() : Mq.Decode(entry & 0xFF) ^ (entry >> 8);
+            var sign = raw ? Raw.ReadBit() : mq.Decode(entry & 0xFF) ^ (entry >> 8);
             var value = OnePlusHalfStep();
             _data[dataIndex] = sign != 0 ? -value : value;
 
             var center = Center << (3 * row);
             var signFlag = (uint)sign << horizontalShift;
             column |= center | signFlag;
-            flags[index - 1] |= center << 1;
-            flags[index + 1] |= center >> 1;
+            left |= center << 1;
+            right |= center >> 1;
             if (row == 0 && (_codeBlockStyle & 0x08) == 0)
             {
                 var above = index - _stride;
@@ -629,21 +672,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         private int[] GetResult(bool preserveFractionalBits)
         {
-            var result = new int[_data.Length];
-            if (preserveFractionalBits)
+            if (!preserveFractionalBits)
             {
-                Array.Copy(_data, result, result.Length);
-            }
-            else
-            {
-                for (var index = 0; index < result.Length; index++)
+                var sampleCount = _width * _height;
+                for (var index = 0; index < sampleCount; index++)
                 {
                     var value = _data[index];
-                    result[index] = value >= 0 ? value >> Tier1FractionalBits : -((-value) >> Tier1FractionalBits);
+                    _data[index] = value >= 0 ? value >> Tier1FractionalBits : -((-value) >> Tier1FractionalBits);
                 }
             }
 
-            return result;
+            return _data;
         }
 
         private Jpeg2000StandardMqDecoder Mq
