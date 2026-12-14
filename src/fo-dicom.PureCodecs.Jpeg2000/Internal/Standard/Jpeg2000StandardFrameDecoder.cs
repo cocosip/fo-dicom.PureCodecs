@@ -474,7 +474,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             int[] coefficients;
             try
             {
-                coefficients = DecodeHighThroughputCoefficients(block, coefficientBuffer);
+                // Wider refills help the short magnitude fields in 8-bit frames.
+                coefficients = DecodeHighThroughputCoefficients(block, coefficientBuffer, component.Precision <= 8);
                 coefficientBuffer = coefficients;
             }
             catch (FellowOakDicom.Imaging.Codec.DicomCodecException ex)
@@ -497,13 +498,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             UnscaleOpenJphIrreversibleCodeBlock(component, qcd, block, coefficients, kMax, index);
         }
 
-        private static int[] DecodeHighThroughputCoefficients(Jpeg2000StandardCodeBlock block, int[]? coefficientBuffer)
+        private static int[] DecodeHighThroughputCoefficients(Jpeg2000StandardCodeBlock block, int[]? coefficientBuffer,
+            bool preferWideRefill)
         {
             var cleanup = block.Segments.Count == 0 ? new ArraySegment<byte>(block.Data) : block.Segments[0].Slice;
             if (block.Segments.Count == 0 || block.TotalPasses <= 1)
             {
                 return Jpeg2000HtStandardCleanupPassDecoder.DecodeSegment(cleanup, Array.Empty<byte>(),
-                    passCount: 1, block.Width, block.Height, block.ZeroBitPlanes, coefficientBuffer);
+                    passCount: 1, block.Width, block.Height, block.ZeroBitPlanes, coefficientBuffer, preferWideRefill);
             }
 
             var refinementLength = 0;
