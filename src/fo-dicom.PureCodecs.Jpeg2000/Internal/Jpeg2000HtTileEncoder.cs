@@ -96,7 +96,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     pixelData.PixelRepresentation == PixelRepresentation.Signed);
                 foreach (var plane in planes)
                 {
-                    Jpeg2000StandardIrreversibleWavelet.Forward97InPlace(plane, width, height, decompositionLevels);
+                    Jpeg2000StandardIrreversibleWavelet.Forward97HighThroughputInPlace(plane, width, height, decompositionLevels);
                     encodedComponents.Add(BuildHtIrreversibleCodeBlocksByResolution(plane, width, geometry, quantization, scaled));
                 }
             }
@@ -176,8 +176,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     continue;
                 }
 
-                var inclusion = HtPacketTree.FromInclusion(band);
-                if (inclusion.IsEmpty)
+                // A one-block tag tree contains just the leaf and encodes its value directly.
+                var single = band.GridWidth == 1 && band.GridHeight == 1 ? band.GetBlock(0, 0) : null;
+                var inclusion = single == null ? HtPacketTree.FromInclusion(band) : null;
+                if (single != null ? single.PassCount <= 0 || single.Data.Length == 0 : inclusion!.IsEmpty)
                 {
                     if (coded)
                     {
@@ -202,6 +204,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     coded = true;
                 }
 
+                if (single != null)
+                {
+                    header.WriteBit(1);
+                    for (var i = 0; i < single.ZeroBitPlanes; i++)
+                    {
+                        header.WriteBit(0);
+                    }
+                    header.WriteBit(1);
+                    WriteCleanupLength(header, single.Data.Length);
+                    continue;
+                }
+
                 var inclusionFlags = new HtPacketTree(band.GridWidth, band.GridHeight, 0);
                 var mmsb = HtPacketTree.FromMissingMostSignificantBits(band);
                 var mmsbFlags = new HtPacketTree(band.GridWidth, band.GridHeight, 0);
@@ -211,7 +225,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     {
                         var block = band.GetBlock(x, y);
                         var emptyBlock = false;
-                        for (var levelPlusOne = inclusion.Levels; levelPlusOne > 0; levelPlusOne--)
+                        for (var levelPlusOne = inclusion!.Levels; levelPlusOne > 0; levelPlusOne--)
                         {
                             var level = levelPlusOne - 1;
                             if (inclusionFlags.Get(x >> level, y >> level, level) == 0)
@@ -253,15 +267,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                             mmsbFlags.Set(x >> level, y >> level, level, 1);
                         }
 
-                        header.WriteBit(0);
-                        var bits = Math.Max(0, BitLength(block.Data.Length) - 3);
-                        for (var i = 0; i < bits; i++)
-                        {
-                            header.WriteBit(1);
-                        }
-
-                        header.WriteBit(0);
-                        header.WriteBits(block.Data.Length, bits + 3);
+                        WriteCleanupLength(header, block.Data.Length);
                     }
                 }
 
@@ -283,6 +289,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     output.AddRange(block.Data);
                 }
             }
+        }
+
+        private static void WriteCleanupLength(Jpeg2000PacketBitWriter header, int length)
+        {
+            header.WriteBit(0);
+            var bits = Math.Max(0, BitLength(length) - 3);
+            for (var i = 0; i < bits; i++)
+            {
+                header.WriteBit(1);
+            }
+
+            header.WriteBit(0);
+            header.WriteBits(length, bits + 3);
         }
 
         private static List<HtPacketBand> SplitBands(IReadOnlyList<Jpeg2000EncodedBlock> blocks)
@@ -434,7 +453,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 var significant = ToReversibleSignMagnitudeBlock(
                     coefficients, block.Y0 * width + block.X0, width, block.Width, block.Height, shift, scaled);
                 var data = significant
-                    ? _cleanup.EncodeBlock(scaled, block.Width, block.Height, missingMostSignificantBits)
+                    ? _cleanup.EncodePaddedBlock(scaled, block.Width, block.Height, missingMostSignificantBits)
                     : Array.Empty<byte>();
 
                 return new Jpeg2000EncodedBlock(
@@ -463,10 +482,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             var combined = 0;
             var scale = new Vector<int>(1 << shift);
             var signBit = new Vector<int>(int.MinValue);
+            var scaledStride = (width + 1) & ~1;
             for (var y = 0; y < height; y++)
             {
                 var source = first + y * stride;
-                var target = y * width;
+                var target = y * scaledStride;
                 var x = 0;
                 for (; x < vectorEnd; x += lanes)
                 {
@@ -485,6 +505,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     scaled[target + x] = sign | (Math.Abs(value) << shift);
                 }
 
+                if (width != scaledStride)
+                {
+                    scaled[target + width] = 0;
+                }
+            }
+
+            if ((height & 1) != 0)
+            {
+                Array.Clear(scaled, height * scaledStride, scaledStride);
             }
 
             if (!Vector.EqualsAll(overflow, Vector<int>.Zero))
@@ -506,7 +535,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     coefficients, block.Y0 * width + block.X0, width, block.Width, block.Height,
                     deltaInv, scaled, threshold);
                 var data = significant
-                    ? _cleanup.EncodeBlock(scaled, block.Width, block.Height, missingMostSignificantBits)
+                    ? _cleanup.EncodePaddedBlock(scaled, block.Width, block.Height, missingMostSignificantBits)
                     : Array.Empty<byte>();
 
                 return new Jpeg2000EncodedBlock(

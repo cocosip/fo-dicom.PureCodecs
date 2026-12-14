@@ -452,10 +452,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         throw Jpeg2000Binary.CreateException("JPEG 2000 packet code-block data length exceeds tile data.");
                     }
 
-                    var bytes = new byte[segment.ByteLength];
-                    Buffer.BlockCopy(_data, _offset, bytes, 0, bytes.Length);
-                    _offset += bytes.Length;
-                    contribution.Block.AppendSegment(bytes, segment.PassCount, contribution.State.ZeroBitPlanes);
+                    if ((codeBlockStyle & 0x40) != 0)
+                    {
+                        contribution.Block.AppendHighThroughputSegment(new ArraySegment<byte>(_data, _offset, segment.ByteLength),
+                            segment.PassCount, contribution.State.ZeroBitPlanes);
+                    }
+                    else
+                    {
+                        var bytes = new byte[segment.ByteLength];
+                        Buffer.BlockCopy(_data, _offset, bytes, 0, bytes.Length);
+                        contribution.Block.AppendSegment(bytes, segment.PassCount, contribution.State.ZeroBitPlanes);
+                    }
+                    _offset += segment.ByteLength;
                 }
             }
 
@@ -585,14 +593,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             return context.HighThroughput
                 ? !context.DecodeHighThroughputEmptyBlock(reader, x, y)
-                : context.Inclusion.Decode(reader, x, y, layer + 1);
+                : context.Inclusion!.Decode(reader, x, y, layer + 1);
         }
 
         private static int DecodeZeroBitPlanes(Jpeg2000BioReader reader, PacketHeaderContext context, int x, int y)
         {
             return context.HighThroughput
                 ? context.DecodeHighThroughputMissingMsbs(reader, x, y)
-                : context.ZeroBitPlanes.DecodeValue(reader, x, y);
+                : context.ZeroBitPlanes!.DecodeValue(reader, x, y);
         }
 
         private static int DecodePassCount(Jpeg2000BioReader reader)
@@ -723,12 +731,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             private readonly HtPacketTagTree? _htInclusionFlags;
             private readonly HtPacketTagTree? _htMissingMsbs;
             private readonly HtPacketTagTree? _htMissingMsbsFlags;
+            private bool _singleHtBlockIsEmpty;
 
             public PacketHeaderContext(int width, int height, bool highThroughput)
             {
                 _width = Math.Max(1, width);
-                Inclusion = new Jpeg2000StandardTagTree(width, height);
-                ZeroBitPlanes = new Jpeg2000StandardTagTree(width, height);
                 _states = new CodeBlockPacketState[Math.Max(1, width) * Math.Max(1, height)];
                 for (var i = 0; i < _states.Length; i++)
                 {
@@ -736,7 +743,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 }
 
                 HighThroughput = highThroughput;
-                if (highThroughput)
+                if (!highThroughput)
+                {
+                    Inclusion = new Jpeg2000StandardTagTree(width, height);
+                    ZeroBitPlanes = new Jpeg2000StandardTagTree(width, height);
+                }
+                else if (_states.Length != 1)
                 {
                     _htInclusion = new HtPacketTagTree(width, height);
                     _htInclusionFlags = new HtPacketTagTree(width, height);
@@ -745,9 +757,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 }
             }
 
-            public Jpeg2000StandardTagTree Inclusion { get; }
+            public Jpeg2000StandardTagTree? Inclusion { get; }
 
-            public Jpeg2000StandardTagTree ZeroBitPlanes { get; }
+            public Jpeg2000StandardTagTree? ZeroBitPlanes { get; }
 
             public bool HighThroughput { get; }
 
@@ -760,7 +772,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             {
                 if (_htInclusion == null || _htInclusionFlags == null)
                 {
-                    throw Jpeg2000Binary.CreateException("HTJ2K inclusion tree is not initialized.");
+                    // An excluded leaf stays empty. An included leaf is tracked by its block state.
+                    _singleHtBlockIsEmpty = _singleHtBlockIsEmpty || reader.ReadBit() == 0;
+                    return _singleHtBlockIsEmpty;
                 }
 
                 for (var levelPlusOne = _htInclusion.Levels; levelPlusOne > 0; levelPlusOne--)
@@ -791,12 +805,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             public int DecodeHighThroughputMissingMsbs(Jpeg2000BioReader reader, int x, int y)
             {
+                var missing = 0;
                 if (_htMissingMsbs == null || _htMissingMsbsFlags == null)
                 {
-                    throw Jpeg2000Binary.CreateException("HTJ2K missing-MSB tree is not initialized.");
+                    while (reader.ReadBit() == 0)
+                    {
+                        missing++;
+                    }
+
+                    return missing;
                 }
 
-                var missing = 0;
                 for (var levelPlusOne = _htMissingMsbs.Levels; levelPlusOne > 0; levelPlusOne--)
                 {
                     var level = levelPlusOne - 1;

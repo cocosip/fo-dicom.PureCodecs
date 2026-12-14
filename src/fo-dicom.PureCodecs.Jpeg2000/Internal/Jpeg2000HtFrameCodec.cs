@@ -68,12 +68,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             writer.WriteSegment(Jpeg2000Marker.COM, CommentPayload);
             var singlePart = progressionOrder == Jpeg2000ProgressionOrder.PCRL || progressionOrder == Jpeg2000ProgressionOrder.CPRL;
             var lengths = new int[singlePart ? 1 : tileParts.Length];
+            var tileBytes = 2; // EOC marker.
             for (var i = 0; i < tileParts.Length; i++)
             {
                 lengths[singlePart ? 0 : i] += tileParts[i].Length;
+                tileBytes = checked(tileBytes + tileParts[i].Length);
             }
 
             writer.WriteSegment(Jpeg2000Marker.TLM, Jpeg2000MarkerPayloadBuilder.CreateTilePartLengths(lengths));
+            writer.ReserveAdditionalBytes(checked(tileBytes + lengths.Length * Jpeg2000MarkerPayloadBuilder.TilePartHeaderLength));
             for (var i = 0; i < lengths.Length; i++)
             {
                 writer.WriteSegment(Jpeg2000Marker.SOT, Jpeg2000MarkerPayloadBuilder.CreateStartOfTile(lengths[i], i, lengths.Length));

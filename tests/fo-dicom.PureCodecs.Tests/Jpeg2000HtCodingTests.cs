@@ -183,6 +183,33 @@ public sealed class Jpeg2000HtCodingTests
     }
 
     [Theory]
+    [InlineData(64, 4)]
+    [InlineData(17, 7)]
+    public void Ht_standard_cleanup_round_trips_wide_magnitude_quads(int width, int height)
+    {
+        const int kMax = 16;
+        var coefficients = new int[width * height];
+        for (var i = 0; i < coefficients.Length; i++)
+        {
+            // Include runs of one bits that can require stuffing and quads with mixed lengths.
+            coefficients[i] = i % 5 == 0 ? 8_191 - (i % 997) : -32_767 + (i % 7);
+        }
+
+        var scaled = ScaleForOpenJphReversibleCodeBlock(coefficients, kMax);
+        var cleanupPass = Jpeg2000HtCodeBlockEncoder.EncodeStandardCleanupPass(
+            new Jpeg2000ClassicCodeBlock(width, height, scaled),
+            missingMostSignificantBits: kMax - 1);
+
+        var decoded = Jpeg2000HtCodeBlockDecoder.DecodeStandardCleanupPass(
+            cleanupPass,
+            width,
+            height,
+            missingMostSignificantBits: kMax - 1);
+
+        Assert.Equal(coefficients, UnscaleOpenJphReversibleCodeBlock(decoded.Coefficients, kMax));
+    }
+
+    [Theory]
     [MemberData(nameof(MelStateMachineVectors))]
     public void Mel_state_machine_matches_fixed_vectors(bool[] events, byte[] bytes)
     {

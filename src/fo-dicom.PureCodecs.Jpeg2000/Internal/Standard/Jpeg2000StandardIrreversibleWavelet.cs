@@ -51,6 +51,16 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public static void Forward97InPlace(float[] data, int width, int height, int levels)
         {
+            Forward97InPlaceCore(data, width, height, levels, fuseLifts: false);
+        }
+
+        public static void Forward97HighThroughputInPlace(float[] data, int width, int height, int levels)
+        {
+            Forward97InPlaceCore(data, width, height, levels, fuseLifts: true);
+        }
+
+        private static void Forward97InPlaceCore(float[] data, int width, int height, int levels, bool fuseLifts)
+        {
             var currentWidth = width;
             var currentHeight = height;
             for (var level = 0; level < levels; level++)
@@ -60,7 +70,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     break;
                 }
 
-                Forward97_2D(data, currentWidth, currentHeight, width);
+                Forward97_2D(data, currentWidth, currentHeight, width, fuseLifts);
                 currentWidth = (currentWidth + 1) >> 1;
                 currentHeight = (currentHeight + 1) >> 1;
             }
@@ -118,11 +128,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        private static void Forward97_2D(float[] data, int width, int height, int stride)
+        private static void Forward97_2D(float[] data, int width, int height, int stride, bool fuseLifts)
         {
             if (height > 1)
             {
-                TransformColumns(data, width, height, stride, false, K97);
+                TransformColumns(data, width, height, stride, false, K97, fuseLifts);
             }
 
             if (width > 1)
@@ -130,7 +140,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 var workspace = new float[width];
                 for (var y = 0; y < height; y++)
                 {
-                    ForwardLine(data, y * stride, 1, workspace);
+                    if (fuseLifts)
+                    {
+                        ForwardHighThroughputRow(data, y * stride, workspace);
+                    }
+                    else
+                    {
+                        ForwardLine(data, y * stride, 1, workspace);
+                    }
                 }
 
             }
@@ -153,16 +170,25 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             if (width > 1)
             {
                 var workspace = new float[width];
-                for (var y = 0; y < height; y++)
+                if (useOpenJphNormalization)
                 {
-                    InverseLine(data, y * stride, 1, workspace, highScale);
+                    for (var y = 0; y < height; y++)
+                    {
+                        InverseHighThroughputRow(data, y * stride, workspace);
+                    }
                 }
-
+                else
+                {
+                    for (var y = 0; y < height; y++)
+                    {
+                        InverseLine(data, y * stride, 1, workspace, highScale);
+                    }
+                }
             }
 
             if (height > 1)
             {
-                TransformColumns(data, width, height, stride, true, highScale);
+                TransformColumns(data, width, height, stride, true, highScale, useOpenJphNormalization);
             }
         }
 
@@ -189,6 +215,32 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             ScaleCopy(bands, low, 1, data, offset + low * stride, stride, high, K97);
         }
 
+        private static void ForwardHighThroughputRow(float[] data, int offset, float[] bands)
+        {
+            var low = (bands.Length + 1) / 2;
+            var high = bands.Length - low;
+            var even = data[offset];
+            for (var i = 0; i < low - 1; i++)
+            {
+                var next = data[offset + 2 * i + 2];
+                bands[i] = even;
+                bands[low + i] = data[offset + 2 * i + 1] + (even + next) * Alpha97;
+                even = next;
+            }
+
+            bands[low - 1] = even;
+            if (low == high)
+            {
+                bands[low + high - 1] = data[offset + bands.Length - 1] + (even + even) * Alpha97;
+            }
+
+            LiftBand(bands, 0, low, low, high, false, Beta97);
+            LiftBand(bands, low, high, 0, low, true, Gamma97);
+            LiftBand(bands, 0, low, low, high, false, Delta97);
+            ScaleCopy(bands, 0, 1, data, offset, 1, low, InvK97);
+            ScaleCopy(bands, low, 1, data, offset + low, 1, high, K97);
+        }
+
         private static void InverseLine(float[] data, int offset, int stride, float[] bands, float highScale)
         {
             var low = (bands.Length + 1) / 2;
@@ -209,6 +261,35 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             if (low > high)
             {
                 data[offset + 2 * (low - 1) * stride] = bands[low - 1];
+            }
+        }
+
+        private static void InverseHighThroughputRow(float[] data, int offset, float[] bands)
+        {
+            var low = (bands.Length + 1) / 2;
+            var high = bands.Length - low;
+            var even = bands.AsSpan(0, low);
+            var odd = bands.AsSpan(low, high);
+            ScaleCopy(data, offset, 1, bands, 0, 1, low, K97);
+            ScaleCopy(data, offset + low, 1, bands, low, 1, high, InvK97);
+            LiftBand(bands, 0, low, low, high, false, -Delta97InverseSingle);
+            LiftBand(bands, low, high, 0, low, true, -Gamma97InverseSingle);
+            LiftBand(bands, 0, low, low, high, false, -Beta97InverseSingle);
+
+            // Apply the final high-band lift while interleaving the reconstructed row.
+            var row = data.AsSpan(offset, bands.Length);
+            var interior = low - 1;
+            for (var i = 0; i < interior; i++)
+            {
+                var sample = even[i];
+                row[2 * i] = sample;
+                row[2 * i + 1] = odd[i] + (sample + even[i + 1]) * -Alpha97InverseSingle;
+            }
+
+            row[2 * interior] = even[interior];
+            if (low == high)
+            {
+                row[2 * interior + 1] = odd[interior] + (2 * even[interior]) * -Alpha97InverseSingle;
             }
         }
 
@@ -262,13 +343,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        private static void TransformColumns(float[] data, int width, int height, int stride, bool inverse, float highScale)
+        private static void TransformColumns(float[] data, int width, int height, int stride, bool inverse, float highScale, bool fuseLifts = false)
         {
             var x = 0;
             if (Vector.IsHardwareAccelerated && width >= Vector<float>.Count)
             {
                 var stripes = width / Vector<float>.Count;
-                TransformColumnStripes(data, height, stride, stripes, inverse, highScale);
+                TransformColumnStripes(data, height, stride, stripes, inverse, highScale, fuseLifts);
                 x = stripes * Vector<float>.Count;
             }
 
@@ -289,7 +370,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        private static void TransformColumnStripes(float[] data, int height, int stride, int stripes, bool inverse, float highScale)
+        private static void TransformColumnStripes(float[] data, int height, int stride, int stripes, bool inverse, float highScale, bool fuseLifts)
         {
             var bands = new Vector<float>[height];
             var low = (height + 1) / 2;
@@ -309,6 +390,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     for (var y = 0; y < high; y++)
                     {
                         bands[low + y] = new Vector<float>(data, (low + y) * stride + x) * highFactor;
+                    }
+
+                    if (fuseLifts)
+                    {
+                        WriteInverseColumnStripe(data, x, stride, bands, low, high);
+                        continue;
                     }
 
                     LiftColumnBand(bands, 0, low, low, high, false, -Delta97InverseSingle);
@@ -337,6 +424,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                         bands[low + y] = new Vector<float>(data, (2 * y + 1) * stride + x);
                     }
 
+                    if (fuseLifts)
+                    {
+                        WriteForwardColumnStripe(data, x, stride, bands, low, high);
+                        continue;
+                    }
+
                     LiftColumnBand(bands, low, high, 0, low, true, Alpha97);
                     LiftColumnBand(bands, 0, low, low, high, false, Beta97);
                     LiftColumnBand(bands, low, high, 0, low, true, Gamma97);
@@ -352,6 +445,91 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     }
                 }
             }
+        }
+
+        private static void WriteForwardColumnStripe(float[] data, int offset, int stride, Vector<float>[] bands, int low, int high)
+        {
+            var alpha = new Vector<float>(Alpha97);
+            var beta = new Vector<float>(Beta97);
+            var gamma = new Vector<float>(Gamma97);
+            var delta = new Vector<float>(Delta97);
+            var lowScale = new Vector<float>(InvK97);
+            var highScale = new Vector<float>(K97);
+            var even = bands[0];
+            var oddAlpha = bands[low] + (even + bands[1 < low ? 1 : 0]) * alpha;
+            var evenBeta = even + (oddAlpha + oddAlpha) * beta;
+            var previousOddGamma = Vector<float>.Zero;
+            var lowOffset = offset;
+            var highOffset = offset + low * stride;
+
+            // Keep adjacent rows from each lift until their dependent row is ready.
+            for (var y = 1; y < high; y++)
+            {
+                even = bands[y];
+                var nextOddAlpha = bands[low + y] + (even + bands[y + 1 < low ? y + 1 : y]) * alpha;
+                var nextEvenBeta = even + (oddAlpha + nextOddAlpha) * beta;
+                var oddGamma = oddAlpha + (evenBeta + nextEvenBeta) * gamma;
+                var evenDelta = evenBeta + ((y == 1 ? oddGamma : previousOddGamma) + oddGamma) * delta;
+                (evenDelta * lowScale).CopyTo(data, lowOffset);
+                (oddGamma * highScale).CopyTo(data, highOffset);
+                lowOffset += stride;
+                highOffset += stride;
+                oddAlpha = nextOddAlpha;
+                evenBeta = nextEvenBeta;
+                previousOddGamma = oddGamma;
+            }
+
+            var oddHeight = low > high;
+            var finalEvenBeta = oddHeight ? bands[high] + (oddAlpha + oddAlpha) * beta : evenBeta;
+            var finalOddGamma = oddAlpha + (evenBeta + finalEvenBeta) * gamma;
+            var finalEvenDelta = evenBeta + ((high == 1 ? finalOddGamma : previousOddGamma) + finalOddGamma) * delta;
+            (finalEvenDelta * lowScale).CopyTo(data, lowOffset);
+            (finalOddGamma * highScale).CopyTo(data, highOffset);
+            if (oddHeight)
+            {
+                ((finalEvenBeta + (finalOddGamma + finalOddGamma) * delta) * lowScale).CopyTo(data, lowOffset + stride);
+            }
+        }
+
+        private static void WriteInverseColumnStripe(float[] data, int offset, int stride, Vector<float>[] bands, int low, int high)
+        {
+            var delta = new Vector<float>(-Delta97InverseSingle);
+            var gamma = new Vector<float>(-Gamma97InverseSingle);
+            var beta = new Vector<float>(-Beta97InverseSingle);
+            var alpha = new Vector<float>(-Alpha97InverseSingle);
+            var odd = bands[low];
+            var even = bands[0] + (odd + odd) * delta;
+            var previousLiftedEven = Vector<float>.Zero;
+            var previousLiftedOdd = Vector<float>.Zero;
+            // Each lift reads its closest neighbors. Carry the values needed by
+            // the next row and emit a reconstructed odd row one step later.
+            for (var y = 0; y < high; y++)
+            {
+                var nextOdd = y + 1 < high ? bands[low + y + 1] : odd;
+                var nextEven = y + 1 < low ? bands[y + 1] + (odd + nextOdd) * delta : even;
+                var liftedOdd = odd + (even + nextEven) * gamma;
+                var liftedEven = even + ((y == 0 ? liftedOdd : previousLiftedOdd) + liftedOdd) * beta;
+                liftedEven.CopyTo(data, offset);
+                if (y != 0)
+                {
+                    (previousLiftedOdd + (previousLiftedEven + liftedEven) * alpha).CopyTo(data, offset - stride);
+                }
+
+                offset += 2 * stride;
+                previousLiftedEven = liftedEven;
+                previousLiftedOdd = liftedOdd;
+                even = nextEven;
+                odd = nextOdd;
+            }
+
+            var lastEven = previousLiftedEven;
+            if (low > high)
+            {
+                lastEven = even + (previousLiftedOdd + previousLiftedOdd) * beta;
+                lastEven.CopyTo(data, offset);
+            }
+
+            (previousLiftedOdd + (previousLiftedEven + lastEven) * alpha).CopyTo(data, offset - stride);
         }
 
         private static void LiftColumnBand(Vector<float>[] bands, int dst, int count, int src, int neighbors, bool high, float coefficient)

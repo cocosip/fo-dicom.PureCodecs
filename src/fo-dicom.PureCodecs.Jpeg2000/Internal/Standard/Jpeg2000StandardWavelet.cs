@@ -17,12 +17,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public static void Inverse53Classic(int[] data, int width, int height, int levels, int x0, int y0)
         {
-            Inverse53Core(data, width, height, levels, x0, y0);
+            Inverse53Core(data, width, height, levels, x0, y0, highThroughput: false);
         }
 
         public static void Inverse53HighThroughput(int[] data, int width, int height, int levels, int x0, int y0)
         {
-            Inverse53Core(data, width, height, levels, x0, y0);
+            Inverse53Core(data, width, height, levels, x0, y0, highThroughput: true);
         }
 
         private static int[] Forward53Core(int[] samples, int width, int height, int levels, int x0, int y0)
@@ -75,7 +75,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         }
 
-        private static void Inverse53Core(int[] data, int width, int height, int levels, int x0, int y0)
+        private static void Inverse53Core(int[] data, int width, int height, int levels, int x0, int y0, bool highThroughput)
         {
             var levelWidths = new int[levels + 1];
             var levelHeights = new int[levels + 1];
@@ -106,7 +106,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     levelHeights[level],
                     width,
                     Jpeg2000StandardGeometry.IsEven(levelX0[level]),
-                    Jpeg2000StandardGeometry.IsEven(levelY0[level]));
+                    Jpeg2000StandardGeometry.IsEven(levelY0[level]),
+                    highThroughput);
             }
         }
 
@@ -186,7 +187,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
         }
 
-        private static void Inverse53_2D(int[] data, int width, int height, int stride, bool evenRow, bool evenColumn)
+        private static void Inverse53_2D(int[] data, int width, int height, int stride, bool evenRow, bool evenColumn, bool highThroughput)
         {
             if (evenColumn && height > 1 && width >= 32)
             {
@@ -195,6 +196,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 {
                     for (var y = 0; y < height; y++)
                         Inverse53_1D(data.AsSpan(y * stride, width), work.AsSpan(y * width, width), evenRow);
+
+                    if (highThroughput)
+                    {
+                        ReconstructHighThroughputColumns(data, work, width, height, stride);
+                        return;
+                    }
 
                     var lowRows = (height + 1) >> 1;
                     var highRows = height >> 1;
@@ -268,6 +275,56 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     {
                         data[(y * stride) + x] = result[y];
                     }
+                }
+            }
+        }
+
+        private static void ReconstructHighThroughputColumns(int[] data, int[] work, int width, int height, int stride)
+        {
+            var lowRows = (height + 1) >> 1;
+            var highRows = height >> 1;
+            var even = data.AsSpan(0, width);
+            var low = work.AsSpan(0, width);
+            var high = work.AsSpan(lowRows * width, width);
+            for (var x = 0; x < even.Length; x++)
+            {
+                even[x] = low[x] - ((high[x] + 1) >> 1);
+            }
+
+            for (var y = 0; y < highRows - 1; y++)
+            {
+                var odd = data.AsSpan((2 * y + 1) * stride, width);
+                var nextEven = data.AsSpan((2 * y + 2) * stride, width);
+                var nextLow = work.AsSpan((y + 1) * width, width);
+                var nextHigh = work.AsSpan((lowRows + y + 1) * width, width);
+                for (var x = 0; x < odd.Length; x++)
+                {
+                    var restored = nextLow[x] - ((high[x] + nextHigh[x] + 2) >> 2);
+                    nextEven[x] = restored;
+                    odd[x] = high[x] + ((even[x] + restored) >> 1);
+                }
+
+                even = nextEven;
+                high = nextHigh;
+            }
+
+            var lastOdd = data.AsSpan((2 * highRows - 1) * stride, width);
+            if (lowRows == highRows)
+            {
+                for (var x = 0; x < lastOdd.Length; x++)
+                {
+                    lastOdd[x] = high[x] + even[x];
+                }
+            }
+            else
+            {
+                var lastEven = data.AsSpan((height - 1) * stride, width);
+                var lastLow = work.AsSpan((lowRows - 1) * width, width);
+                for (var x = 0; x < lastOdd.Length; x++)
+                {
+                    var restored = lastLow[x] - ((high[x] + 1) >> 1);
+                    lastEven[x] = restored;
+                    lastOdd[x] = high[x] + ((even[x] + restored) >> 1);
                 }
             }
         }

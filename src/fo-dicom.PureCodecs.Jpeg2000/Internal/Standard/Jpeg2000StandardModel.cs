@@ -391,6 +391,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         private byte[] _firstData = Array.Empty<byte>();
         private List<byte>? _combined;
         private readonly List<Jpeg2000StandardCodeBlockSegment> _segments = new List<Jpeg2000StandardCodeBlockSegment>();
+        private int _borrowedLength;
 
         public Jpeg2000StandardCodeBlock(
             Jpeg2000StandardComponent component,
@@ -436,13 +437,29 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
         public int TotalPasses { get; private set; }
 
-        public int DataLength => _combined?.Count ?? _firstData.Length;
+        public int DataLength => _borrowedLength + (_combined?.Count ?? _firstData.Length);
 
         public int ZeroBitPlanes { get; private set; }
 
         public byte[] Data
         {
-            get { return _combined?.ToArray() ?? _firstData; }
+            get
+            {
+                if (_borrowedLength == 0)
+                {
+                    return _combined?.ToArray() ?? _firstData;
+                }
+
+                var bytes = new byte[DataLength];
+                var offset = 0;
+                foreach (var segment in _segments)
+                {
+                    segment.Slice.AsSpan().CopyTo(bytes.AsSpan(offset));
+                    offset += segment.Slice.Count;
+                }
+
+                return bytes;
+            }
         }
 
         public IReadOnlyList<Jpeg2000StandardCodeBlockSegment> Segments
@@ -472,19 +489,31 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
         public void AppendSegment(byte[] bytes, int passCount, int zeroBitPlanes)
         {
             AppendData(bytes, passCount, zeroBitPlanes);
+            _segments.Add(new Jpeg2000StandardCodeBlockSegment(new ArraySegment<byte>(bytes), passCount));
+        }
+
+        public void AppendHighThroughputSegment(ArraySegment<byte> bytes, int passCount, int zeroBitPlanes)
+        {
+            _borrowedLength += bytes.Count;
+            TotalPasses += passCount;
+            ZeroBitPlanes = zeroBitPlanes;
             _segments.Add(new Jpeg2000StandardCodeBlockSegment(bytes, passCount));
         }
     }
 
     internal readonly struct Jpeg2000StandardCodeBlockSegment
     {
-        public Jpeg2000StandardCodeBlockSegment(byte[] data, int passCount)
+        public Jpeg2000StandardCodeBlockSegment(ArraySegment<byte> data, int passCount)
         {
-            Data = data ?? Array.Empty<byte>();
+            Slice = data;
             PassCount = passCount;
         }
 
-        public byte[] Data { get; }
+        public ArraySegment<byte> Slice { get; }
+
+        public byte[] Data => Slice.Array != null && Slice.Count == Slice.Array.Length
+            ? Slice.Array
+            : Slice.AsSpan().ToArray();
 
         public int PassCount { get; }
     }

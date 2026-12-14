@@ -1,17 +1,27 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 {
     internal sealed class Jpeg2000HtStandardCleanupPassEncoder
     {
+        private const int ContextShift = 8;
+        private const int ExponentMask = (1 << ContextShift) - 1;
+        private const int PreparedMagSgnMask = (1 << 23) - 1;
+        private const int PreparedExponentBias = 125;
+        private const int PreparedExponentMask = 0x7F800000;
+        private const int QuadSampleMask = 0xF;
+        private const int MaxSampleMaskShift = 4;
         private readonly MelWriter _mel = new MelWriter();
         private readonly ReverseVlcWriter _vlc = new ReverseVlcWriter();
         private readonly MagSgnWriter _magSgn = new MagSgnWriter();
-        private int[] _exponents = Array.Empty<int>();
-        private int[] _contexts = Array.Empty<int>();
+        private int[] _quadRow = Array.Empty<int>();
         private int[] _paddedCoefficients = Array.Empty<int>();
+        private int[] _preparedCoefficients = Array.Empty<int>();
+        private int[] _quadStatistics = Array.Empty<int>();
 
         public static byte[] Encode(Jpeg2000ClassicCodeBlock block, int missingMostSignificantBits)
         {
@@ -29,6 +39,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         }
 
         public byte[] EncodeBlock(int[] coefficients, int width, int height, int missingMostSignificantBits)
+        {
+            return EncodeBlockCore(coefficients, width, height, missingMostSignificantBits, ownsPaddedBuffer: false);
+        }
+
+        // The tile encoder uses a writable scratch buffer with an even row stride.
+        public byte[] EncodePaddedBlock(int[] coefficients, int width, int height, int missingMostSignificantBits)
+        {
+            return EncodeBlockCore(coefficients, width, height, missingMostSignificantBits, ownsPaddedBuffer: true);
+        }
+
+        private byte[] EncodeBlockCore(int[] coefficients, int width, int height, int missingMostSignificantBits, bool ownsPaddedBuffer)
         {
             if (coefficients == null)
             {
@@ -50,29 +71,132 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             _vlc.Reset();
             _magSgn.Reset();
             var scratchLength = ((width + 1) / 2) + 2;
-            if (_exponents.Length < scratchLength)
+            if (_quadRow.Length < scratchLength)
             {
-                _exponents = new int[scratchLength];
-                _contexts = new int[scratchLength];
-            }
-            else
-            {
-                Array.Clear(_exponents, 0, scratchLength);
-                Array.Clear(_contexts, 0, scratchLength);
+                _quadRow = new int[scratchLength];
             }
 
             var stride = (width + 1) & ~1;
-            if (((width | height) & 1) != 0)
+            if (!ownsPaddedBuffer && ((width | height) & 1) != 0)
             {
                 coefficients = PadCoefficients(coefficients, width, height, stride);
             }
 
-            EncodeInitialQuadRow(coefficients, width, stride, bitPlane, _exponents, _contexts, _mel, _vlc, _magSgn);
-            EncodeNonInitialQuadRows(coefficients, width, height, stride, bitPlane, _exponents, _contexts, _mel, _vlc, _magSgn);
+            int[]? statistics = null;
+            if (Vector.IsHardwareAccelerated && stride >= Vector<int>.Count && bitPlane >= 9 && bitPlane <= 30)
+            {
+                var length = stride * ((height + 1) & ~1);
+                if (!ownsPaddedBuffer && _preparedCoefficients.Length < length)
+                {
+                    _preparedCoefficients = new int[length];
+                }
+
+                var prepared = ownsPaddedBuffer ? coefficients : _preparedCoefficients;
+                PrepareSamples(coefficients, prepared, length, bitPlane);
+                coefficients = prepared;
+                bitPlane = 0;
+                // Narrowing a pair of lanes selects the even column on little-endian machines.
+                if (BitConverter.IsLittleEndian && stride > 2 * Vector<int>.Count)
+                {
+                    if (_quadStatistics.Length < length / 4)
+                    {
+                        _quadStatistics = new int[length / 4];
+                    }
+
+                    statistics = _quadStatistics;
+                    PrepareQuadStatistics(prepared, statistics, length, stride);
+                }
+            }
+
+            EncodeInitialQuadRow(coefficients, width, stride, bitPlane, statistics, _quadRow, _mel, _vlc, _magSgn);
+            EncodeNonInitialQuadRows(coefficients, width, height, stride, bitPlane, statistics, _quadRow, _mel, _vlc, _magSgn);
 
             _mel.TerminateWith(_vlc);
             _magSgn.Terminate();
-            return Assemble(_magSgn.Bytes, _mel.Bytes, _vlc);
+            return Assemble(_magSgn, _mel.Bytes, _vlc);
+        }
+
+        private static void PrepareSamples(int[] coefficients, int[] prepared, int length, int bitPlane)
+        {
+            var lowBits = new Vector<int>(PreparedMagSgnMask);
+            var exponentBits = new Vector<int>(PreparedExponentMask);
+            var significantBits = new Vector<int>(int.MaxValue & (-1 << bitPlane));
+            var scale = new Vector<float>(1.0f / (1 << bitPlane));
+            var one = new Vector<int>(1);
+            var two = new Vector<int>(2);
+            var quarter = new Vector<float>(0.25f);
+            var lanes = Vector<int>.Count;
+            var i = 0;
+            for (; i <= length - lanes; i += lanes)
+            {
+                var values = new Vector<int>(coefficients, i);
+                var magnitude = Vector.ConvertToSingle(values & significantBits) * scale;
+                // In this range, subtracting a quarter preserves the exponent of 2m - 1
+                // after rebiasing. The exponent of -0.25 represents zero.
+                var exponent = Vector.AsVectorInt32(magnitude - quarter) & exponentBits;
+                var sign = Vector.LessThan(values, Vector<int>.Zero) & one;
+                var magSgn = (Vector.ConvertToInt32(magnitude + magnitude) - two + sign) & lowBits;
+                (exponent | magSgn).CopyTo(prepared, i);
+            }
+
+            for (; i < length; i++)
+            {
+                var exponent = SampleExponent(coefficients[i], bitPlane, out var magSgn);
+                prepared[i] = ((exponent + PreparedExponentBias) << 23) | ((int)magSgn & PreparedMagSgnMask);
+            }
+
+        }
+
+        private static void PrepareQuadStatistics(int[] samples, int[] statistics, int length, int stride)
+        {
+            var lanes = Vector<int>.Count;
+            for (var top = 0; top < length; top += 2 * stride)
+            {
+                var quadRowStart = top / 4;
+                var x = 0;
+                for (; x + 2 * lanes < stride; x += 2 * lanes)
+                {
+                    var first = CalculateQuadStatistics(samples, top + x, stride);
+                    var second = CalculateQuadStatistics(samples, top + x + lanes, stride);
+                    // Only pairs starting at an even column form a quad.
+                    var packed = Vector.Narrow(Vector.AsVectorUInt64(first), Vector.AsVectorUInt64(second));
+                    Vector.AsVectorInt32(packed).CopyTo(statistics, quadRowStart + x / 2);
+                }
+
+                for (; x < stride; x += 2)
+                {
+                    var index = top + x;
+                    var e0 = (samples[index] >> 23) - PreparedExponentBias;
+                    var e1 = (samples[index + stride] >> 23) - PreparedExponentBias;
+                    var e2 = (samples[index + 1] >> 23) - PreparedExponentBias;
+                    var e3 = (samples[index + stride + 1] >> 23) - PreparedExponentBias;
+                    var max = Math.Max(Math.Max(e0, e1), Math.Max(e2, e3));
+                    statistics[quadRowStart + x / 2] = ((max + PreparedExponentBias) << 23)
+                        | SignificantSamples(e0, e1, e2, e3)
+                        | (MaximumSamples(e0, e1, e2, e3, max) << MaxSampleMaskShift);
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector<int> CalculateQuadStatistics(int[] samples, int index, int stride)
+        {
+            var exponentMask = new Vector<int>(PreparedExponentMask);
+            var empty = new Vector<int>(PreparedExponentBias << 23);
+            var e0 = new Vector<int>(samples, index) & exponentMask;
+            var e1 = new Vector<int>(samples, index + stride) & exponentMask;
+            var e2 = new Vector<int>(samples, index + 1) & exponentMask;
+            var e3 = new Vector<int>(samples, index + stride + 1) & exponentMask;
+            var max = Vector.Max(Vector.Max(e0, e1), Vector.Max(e2, e3));
+            return max
+                | (Vector.GreaterThan(e0, empty) & new Vector<int>(1))
+                | (Vector.GreaterThan(e1, empty) & new Vector<int>(2))
+                | (Vector.GreaterThan(e2, empty) & new Vector<int>(4))
+                | (Vector.GreaterThan(e3, empty) & new Vector<int>(8))
+                | (Vector.Equals(e0, max) & new Vector<int>(16))
+                | (Vector.Equals(e1, max) & new Vector<int>(32))
+                | (Vector.Equals(e2, max) & new Vector<int>(64))
+                | (Vector.Equals(e3, max) & new Vector<int>(128));
         }
 
         private int[] PadCoefficients(int[] coefficients, int width, int height, int stride)
@@ -112,41 +236,45 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             int width,
             int stride,
             int bitPlane,
-            int[] eValues,
-            int[] contextValues,
+            int[]? statistics,
+            int[] quadRow,
             MelWriter mel,
             ReverseVlcWriter vlc,
             MagSgnWriter ms)
         {
             var context = 0;
+            var belowLeft = 0;
             for (var x = 0; x < width; x += 4)
             {
-                var first = ReadQuad(coefficients, stride, x, bitPlane, 1, out var uQ0);
+                var first = ReadQuad(coefficients, stride, x, bitPlane, statistics, x / 2, 1, out var uQ0);
                 var tuple0 = LookupVlc(initial: true, context, first.Rho, first.Eps);
-                vlc.Encode(tuple0.Codeword, tuple0.CodewordLength);
+                var codeword = tuple0.Codeword;
+                var codewordLength = tuple0.CodewordLength;
                 if (context == 0)
                 {
                     mel.Encode(first.Rho != 0);
                 }
 
                 WriteMagSgn(ms, first, tuple0);
-                StoreInitialState(first, eValues, contextValues, x / 2);
+                quadRow[x / 2] = MergeBottomLeft(first, belowLeft);
+                belowLeft = BottomRight(first);
 
                 var uQ1 = 0;
-                QuadInfo second = default;
                 if (x + 2 < width)
                 {
                     var context1 = (first.Rho >> 1) | (first.Rho & 1);
-                    second = ReadQuad(coefficients, stride, x + 2, bitPlane, 1, out uQ1);
+                    var second = ReadQuad(coefficients, stride, x + 2, bitPlane, statistics, x / 2 + 1, 1, out uQ1);
                     var tuple1 = LookupVlc(initial: true, context1, second.Rho, second.Eps);
-                    vlc.Encode(tuple1.Codeword, tuple1.CodewordLength);
+                    codeword |= tuple1.Codeword << codewordLength;
+                    codewordLength += tuple1.CodewordLength;
                     if (context1 == 0)
                     {
                         mel.Encode(second.Rho != 0);
                     }
 
                     WriteMagSgn(ms, second, tuple1);
-                    StoreInitialState(second, eValues, contextValues, (x + 2) / 2);
+                    quadRow[(x + 2) / 2] = MergeBottomLeft(second, belowLeft);
+                    belowLeft = BottomRight(second);
                     context = (second.Rho >> 1) | (second.Rho & 1);
                 }
                 else
@@ -159,8 +287,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     mel.Encode(Math.Min(uQ0, uQ1) > 2);
                 }
 
-                WriteInitialUvlc(vlc, uQ0, uQ1);
+                var uvlc = EncodeInitialUvlc(uQ0, uQ1);
+                vlc.Encode(codeword | ((uvlc >> 5) << codewordLength), codewordLength + (uvlc & 31));
             }
+
+            var quadCount = (width + 1) / 2;
+            quadRow[quadCount] = belowLeft;
+            quadRow[quadCount + 1] = 0;
         }
 
         private static void EncodeNonInitialQuadRows(
@@ -169,8 +302,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             int height,
             int stride,
             int bitPlane,
-            int[] eValues,
-            int[] contextValues,
+            int[]? statistics,
+            int[] quadRow,
             MelWriter mel,
             ReverseVlcWriter vlc,
             MagSgnWriter ms)
@@ -178,16 +311,17 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             for (var y = 2; y < height; y += 2)
             {
                 var rowOffset = y * stride;
-                var eIndex = 0;
-                var maxE = Math.Max(eValues[0], eValues[1]) - 1;
-                eValues[0] = 0;
-                var contextIndex = 0;
-                var context0 = contextValues[0] + (contextValues[1] << 2);
-                contextValues[0] = 0;
+                var quadRowStart = rowOffset / 4;
+                var quadIndex = 0;
+                var above = quadRow[0];
+                var aboveRight = quadRow[1];
+                var belowLeft = 0;
+                var context0 = (above >> ContextShift) | ((aboveRight >> ContextShift) << 2);
 
                 for (var x = 0; x < width; x += 4)
                 {
-                    var first = ReadQuad(coefficients, stride, rowOffset + x, bitPlane, maxE, out var uQ0);
+                    var maxE = Math.Max(above & ExponentMask, aboveRight & ExponentMask) - 1;
+                    var first = ReadQuad(coefficients, stride, rowOffset + x, bitPlane, statistics, quadRowStart + quadIndex, maxE, out var uQ0);
                     var tuple0 = LookupVlc(initial: false, context0, first.Rho, first.Eps);
                     var codeword = tuple0.Codeword;
                     var codewordLength = tuple0.CodewordLength;
@@ -197,21 +331,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     }
 
                     WriteMagSgn(ms, first, tuple0);
-                    eValues[eIndex] = Math.Max(eValues[eIndex], first.E1);
-                    eIndex++;
-                    maxE = Math.Max(eValues[eIndex], eValues[eIndex + 1]) - 1;
-                    eValues[eIndex] = first.E3;
-                    contextValues[contextIndex] |= (first.Rho & 2) >> 1;
-                    contextIndex++;
-                    var context1 = contextValues[contextIndex] + (contextValues[contextIndex + 1] << 2);
-                    contextValues[contextIndex] = (first.Rho & 8) >> 3;
+                    quadRow[quadIndex++] = MergeBottomLeft(first, belowLeft);
+                    belowLeft = BottomRight(first);
+                    above = aboveRight;
+                    aboveRight = quadRow[quadIndex + 1];
 
                     var uQ1 = 0;
-                    QuadInfo second = default;
                     if (x + 2 < width)
                     {
-                        second = ReadQuad(coefficients, stride, rowOffset + x + 2, bitPlane, maxE, out uQ1);
-                        context1 |= ((first.Rho & 4) >> 1) | ((first.Rho & 8) >> 2);
+                        maxE = Math.Max(above & ExponentMask, aboveRight & ExponentMask) - 1;
+                        var second = ReadQuad(coefficients, stride, rowOffset + x + 2, bitPlane, statistics, quadRowStart + quadIndex, maxE, out uQ1);
+                        var context1 = (above >> ContextShift) | ((aboveRight >> ContextShift) << 2)
+                            | ((first.Rho & 4) >> 1) | ((first.Rho & 8) >> 2);
                         var tuple1 = LookupVlc(initial: false, context1, second.Rho, second.Eps);
                         codeword |= tuple1.Codeword << codewordLength;
                         codewordLength += tuple1.CodewordLength;
@@ -221,50 +352,95 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                         }
 
                         WriteMagSgn(ms, second, tuple1);
-                        eValues[eIndex] = Math.Max(eValues[eIndex], second.E1);
-                        eIndex++;
-                        maxE = Math.Max(eValues[eIndex], eValues[eIndex + 1]) - 1;
-                        eValues[eIndex] = second.E3;
-                        contextValues[contextIndex] |= (second.Rho & 2) >> 1;
-                        contextIndex++;
-                        context0 = contextValues[contextIndex] + (contextValues[contextIndex + 1] << 2);
-                        contextValues[contextIndex] = (second.Rho & 8) >> 3;
+                        quadRow[quadIndex++] = MergeBottomLeft(second, belowLeft);
+                        belowLeft = BottomRight(second);
+                        above = aboveRight;
+                        aboveRight = quadRow[quadIndex + 1];
+                        context0 = (above >> ContextShift) | ((aboveRight >> ContextShift) << 2)
+                            | ((second.Rho & 4) >> 1) | ((second.Rho & 8) >> 2);
                     }
 
                     // The pair's UVLC bits follow both VLC codewords in the same stream.
                     var uvlc = UvlcPairs[uQ0 * UvlcValueCount + uQ1];
                     vlc.Encode(codeword | ((uvlc >> 5) << codewordLength), codewordLength + (uvlc & 31));
-                    context0 |= ((second.Rho & 4) >> 1) | ((second.Rho & 8) >> 2);
                 }
+
+                quadRow[quadIndex] = belowLeft;
             }
         }
 
-        private static void StoreInitialState(QuadInfo quad, int[] eValues, int[] contextValues, int index)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int MergeBottomLeft(in QuadInfo quad, int previous)
         {
-            eValues[index] = Math.Max(eValues[index], quad.E1);
-            eValues[index + 1] = quad.E3;
-            contextValues[index] |= (quad.Rho & 2) >> 1;
-            contextValues[index + 1] = (quad.Rho & 8) >> 3;
+            // Each entry holds the larger exponent and the significance of the two neighboring samples.
+            return Math.Max(previous & ExponentMask, quad.E1)
+                | (previous & ~ExponentMask) | (((quad.Rho & 2) >> 1) << ContextShift);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static QuadInfo ReadQuad(int[] coefficients, int stride, int index, int bitPlane, int maxE, out int uOffset)
+        private static int BottomRight(in QuadInfo quad) => quad.E3 | (((quad.Rho & 8) >> 3) << ContextShift);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static QuadInfo ReadQuad(
+            int[] coefficients, int stride, int index, int bitPlane, int[]? statistics, int quadIndex, int maxE, out int uOffset)
         {
             var bottom = index + stride;
-            var e0 = SampleExponent(coefficients[index], bitPlane, out var s0);
-            var e1 = SampleExponent(coefficients[bottom], bitPlane, out var s1);
-            var e2 = SampleExponent(coefficients[index + 1], bitPlane, out var s2);
-            var e3 = SampleExponent(coefficients[bottom + 1], bitPlane, out var s3);
+            var c0 = coefficients[index];
+            var c1 = coefficients[bottom];
+            var c2 = coefficients[index + 1];
+            var c3 = coefficients[bottom + 1];
+            if (statistics != null)
+            {
+                var packed = statistics[quadIndex];
+                var rhoPrepared = packed & QuadSampleMask;
+                var maxPrepared = (packed >> 23) - PreparedExponentBias;
+                var kappaPrepared = (rhoPrepared & (rhoPrepared - 1)) != 0 ? Math.Max(1, maxE) : 1;
+                var uPrepared = Math.Max(maxPrepared, kappaPrepared);
+                uOffset = uPrepared - kappaPrepared;
+                return new QuadInfo(
+                    rhoPrepared, uPrepared, uOffset == 0 ? 0 : (packed >> MaxSampleMaskShift) & QuadSampleMask,
+                    (c1 >> 23) - PreparedExponentBias, (c3 >> 23) - PreparedExponentBias,
+                    (uint)(c0 & PreparedMagSgnMask), (uint)(c1 & PreparedMagSgnMask),
+                    (uint)(c2 & PreparedMagSgnMask), (uint)(c3 & PreparedMagSgnMask));
+            }
 
-            var rho = (e0 != 0 ? 1 : 0) | (e1 != 0 ? 2 : 0) | (e2 != 0 ? 4 : 0) | (e3 != 0 ? 8 : 0);
+            int e0, e1, e2, e3;
+            uint s0, s1, s2, s3;
+            if (bitPlane == 0)
+            {
+                e0 = (c0 >> 23) - PreparedExponentBias;
+                e1 = (c1 >> 23) - PreparedExponentBias;
+                e2 = (c2 >> 23) - PreparedExponentBias;
+                e3 = (c3 >> 23) - PreparedExponentBias;
+                s0 = (uint)(c0 & PreparedMagSgnMask);
+                s1 = (uint)(c1 & PreparedMagSgnMask);
+                s2 = (uint)(c2 & PreparedMagSgnMask);
+                s3 = (uint)(c3 & PreparedMagSgnMask);
+            }
+            else
+            {
+                e0 = SampleExponent(c0, bitPlane, out s0);
+                e1 = SampleExponent(c1, bitPlane, out s1);
+                e2 = SampleExponent(c2, bitPlane, out s2);
+                e3 = SampleExponent(c3, bitPlane, out s3);
+            }
+
+            var rho = SignificantSamples(e0, e1, e2, e3);
             var eMax = Math.Max(Math.Max(e0, e1), Math.Max(e2, e3));
             var kappa = (rho & (rho - 1)) != 0 ? Math.Max(1, maxE) : 1;
             var u = Math.Max(eMax, kappa);
             uOffset = u - kappa;
-            var eps = uOffset == 0 ? 0 :
-                (e0 == eMax ? 1 : 0) | (e1 == eMax ? 2 : 0) | (e2 == eMax ? 4 : 0) | (e3 == eMax ? 8 : 0);
+            var eps = uOffset == 0 ? 0 : MaximumSamples(e0, e1, e2, e3, eMax);
             return new QuadInfo(rho, u, eps, e1, e3, s0, s1, s2, s3);
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int SignificantSamples(int e0, int e1, int e2, int e3) =>
+            (e0 != 0 ? 1 : 0) | (e1 != 0 ? 2 : 0) | (e2 != 0 ? 4 : 0) | (e3 != 0 ? 8 : 0);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int MaximumSamples(int e0, int e1, int e2, int e3, int max) =>
+            (e0 == max ? 1 : 0) | (e1 == max ? 2 : 0) | (e2 == max ? 4 : 0) | (e3 == max ? 8 : 0);
 
         private static readonly byte[] SampleExponents = CreateSampleExponents();
 
@@ -320,24 +496,50 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 return;
             }
 
+            WriteLongMagSgn(writer, quad, tuple.Embedding);
+        }
+
+        private static void WriteLongMagSgn(MagSgnWriter writer, in QuadInfo quad, int embedding)
+        {
+            if (quad.U <= Jpeg2000HtMagSgnLengths.MaxQuadU)
+            {
+                var lengths = Jpeg2000HtMagSgnLengths.Packed[(quad.U << 8) | (quad.Rho << 4) | embedding];
+                var n0 = lengths & 31;
+                var n1 = (lengths >> 5) & 31;
+                var n2 = (lengths >> 10) & 31;
+                var n3 = (lengths >> 15) & 31;
+                var count = lengths >> 20;
+                var bits = (ulong)(quad.MagSgn0 & ((1u << n0) - 1))
+                    | ((ulong)(quad.MagSgn1 & ((1u << n1) - 1)) << n0)
+                    | ((ulong)(quad.MagSgn2 & ((1u << n2) - 1)) << (n0 + n1))
+                    | ((ulong)(quad.MagSgn3 & ((1u << n3) - 1)) << (n0 + n1 + n2));
+                writer.Append((uint)bits, Math.Min(32, count));
+                if (count > 32)
+                {
+                    writer.Append((uint)(bits >> 32), count - 32);
+                }
+
+                return;
+            }
+
             if ((quad.Rho & 1) != 0)
             {
-                writer.Encode(quad.MagSgn0, quad.U - (tuple.Embedding & 1));
+                writer.Encode(quad.MagSgn0, quad.U - (embedding & 1));
             }
 
             if ((quad.Rho & 2) != 0)
             {
-                writer.Encode(quad.MagSgn1, quad.U - ((tuple.Embedding >> 1) & 1));
+                writer.Encode(quad.MagSgn1, quad.U - ((embedding >> 1) & 1));
             }
 
             if ((quad.Rho & 4) != 0)
             {
-                writer.Encode(quad.MagSgn2, quad.U - ((tuple.Embedding >> 2) & 1));
+                writer.Encode(quad.MagSgn2, quad.U - ((embedding >> 2) & 1));
             }
 
             if ((quad.Rho & 8) != 0)
             {
-                writer.Encode(quad.MagSgn3, quad.U - ((tuple.Embedding >> 3) & 1));
+                writer.Encode(quad.MagSgn3, quad.U - ((embedding >> 3) & 1));
             }
         }
 
@@ -369,34 +571,22 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return lengths;
         }
 
-        private static void WriteInitialUvlc(ReverseVlcWriter writer, int uQ0, int uQ1)
+        private static int EncodeInitialUvlc(int uQ0, int uQ1)
         {
             if (uQ0 > 2 && uQ1 > 2)
             {
-                WriteUvlc(writer, uQ0 - 2, uQ1 - 2);
-                return;
+                return UvlcPairs[(uQ0 - 2) * UvlcValueCount + uQ1 - 2];
             }
 
             if (uQ0 > 2 && uQ1 > 0)
             {
                 var first = UvlcTuple.Create(uQ0);
-                writer.Encode(first.Prefix, first.PrefixLength);
-                writer.Encode(uQ1 - 1, 1);
-                writer.Encode(first.Suffix, first.SuffixLength);
-                return;
+                var prefixLength = first.PrefixLength + 1;
+                var word = first.Prefix | ((uQ1 - 1) << first.PrefixLength) | (first.Suffix << prefixLength);
+                return (word << 5) | (prefixLength + first.SuffixLength);
             }
 
-            WriteUvlc(writer, uQ0, uQ1);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void WriteUvlc(ReverseVlcWriter writer, int uQ0, int uQ1)
-        {
-            if ((uQ0 | uQ1) != 0)
-            {
-                var packed = UvlcPairs[uQ0 * UvlcValueCount + uQ1];
-                writer.Encode(packed >> 5, packed & 31);
-            }
+            return UvlcPairs[uQ0 * UvlcValueCount + uQ1];
         }
 
         // A 32-bit magnitude and a kappa of at least one bound the offset to 0..31.
@@ -422,11 +612,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return pairs;
         }
 
-        private static byte[] Assemble(List<byte> magSgn, List<byte> mel, ReverseVlcWriter vlc)
+        private static byte[] Assemble(MagSgnWriter magSgn, List<byte> mel, ReverseVlcWriter vlc)
         {
             var scup = mel.Count + vlc.Position;
             var result = new byte[magSgn.Count + scup];
-            magSgn.CopyTo(result, 0);
+            magSgn.CopyTo(result);
             mel.CopyTo(result, magSgn.Count);
             vlc.CopyTo(result, magSgn.Count + mel.Count);
             result[result.Length - 1] = (byte)(scup >> 4);
@@ -434,6 +624,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return result;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static VlcTuple LookupVlc(bool initial, int context, int rho, int eps)
         {
             var packed = initial
@@ -441,13 +632,18 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 : Jpeg2000HtStandardEncodeTables.VlcTable1[(context << 8) | (rho << 4) | eps];
             if (packed == 0 && !(context == 0 && rho == 0))
             {
-                throw Jpeg2000Binary.CreateException($"HTJ2K standard VLC encode tuple is not implemented for context {context}, rho 0x{rho:X}, eps 0x{eps:X}.");
+                ThrowMissingVlcTuple(context, rho, eps);
             }
 
             return new VlcTuple(
                 packed >> 8,
                 (packed >> 4) & 0x7,
                 packed & 0xF);
+        }
+
+        private static void ThrowMissingVlcTuple(int context, int rho, int eps)
+        {
+            throw Jpeg2000Binary.CreateException($"HTJ2K standard VLC encode tuple is not implemented for context {context}, rho 0x{rho:X}, eps 0x{eps:X}.");
         }
 
 
@@ -647,12 +843,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
         private sealed class ReverseVlcWriter
         {
-            private readonly List<byte> _tail = new List<byte>();
+            private byte[] _tail = Array.Empty<byte>();
+            private int _length;
             private bool _lastGreaterThan8F;
 
             public void Reset()
             {
-                _tail.Clear();
+                _length = 0;
                 _lastGreaterThan8F = true;
                 Tmp = 0xF;
                 UsedBits = 4;
@@ -662,35 +859,72 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
             public int UsedBits { get; private set; }
 
-            public int Position => _tail.Count + 1;
+            public int Position => _length + 1;
 
             public void Encode(int codeword, int codewordLength)
             {
                 // A quad pair and its UVLC can have 30 bits before the pending byte.
                 var pending = (uint)Tmp | ((ulong)(uint)codeword << UsedBits);
                 var count = UsedBits + codewordLength;
+                if (count < 7)
+                {
+                    Tmp = (int)pending;
+                    UsedBits = count;
+                    return;
+                }
+
+                var length = _length;
+                if (length > _tail.Length - 5)
+                {
+                    Grow();
+                }
+
+                var tail = _tail;
+                var word = (uint)pending;
+                var noStuffing = ~word & 0x7F7F7F7Fu;
+                // A byte with seven trailing ones is the only case that can need stuffing.
+                if (count >= 8 && (unchecked(noStuffing - 0x01010101u) & ~noStuffing & 0x80808080u) == 0)
+                {
+                    var byteCount = count >> 3;
+                    BinaryPrimitives.WriteUInt32LittleEndian(tail.AsSpan(length, 4), word);
+                    _length = length + byteCount;
+                    _lastGreaterThan8F = (byte)(word >> (8 * (byteCount - 1))) > 0x8F;
+                    Tmp = (int)(pending >> (byteCount * 8));
+                    UsedBits = count & 7;
+                    return;
+                }
+
+                var lastGreaterThan8F = _lastGreaterThan8F;
                 while (count >= 7)
                 {
                     // After a byte above 0x8F, seven one bits force a stuffed zero.
-                    var stuffed = _lastGreaterThan8F && (pending & 0x7F) == 0x7F;
+                    var stuffed = lastGreaterThan8F && (pending & 0x7F) == 0x7F;
                     var bits = stuffed ? 7 : 8;
                     if (count < bits)
                     {
                         break;
                     }
                     var value = stuffed ? (byte)0x7F : (byte)pending;
-                    _tail.Add(value);
-                    _lastGreaterThan8F = value > 0x8F;
+                    tail[length++] = value;
+                    lastGreaterThan8F = value > 0x8F;
                     pending >>= bits;
                     count -= bits;
                 }
                 Tmp = (int)pending;
                 UsedBits = count;
+                _lastGreaterThan8F = lastGreaterThan8F;
+                _length = length;
             }
+
+            private void Grow() => Array.Resize(ref _tail, Math.Max(32, 2 * _tail.Length));
 
             public void FlushTmp()
             {
-                _tail.Add((byte)Tmp);
+                if (_length == _tail.Length)
+                {
+                    Grow();
+                }
+                _tail[_length++] = (byte)Tmp;
                 _lastGreaterThan8F = Tmp > 0x8F;
                 Tmp = 0;
                 UsedBits = 0;
@@ -698,21 +932,22 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
             public void CopyTo(byte[] result, int offset)
             {
-                _tail.CopyTo(result, offset);
-                Array.Reverse(result, offset, _tail.Count);
+                Buffer.BlockCopy(_tail, 0, result, offset, _length);
+                Array.Reverse(result, offset, _length);
             }
         }
 
         private sealed class MagSgnWriter
         {
-            private readonly List<byte> _bytes = new List<byte>();
+            private byte[] _bytes = Array.Empty<byte>();
+            public int Count { get; private set; }
             private int _maxBits;
             private int _usedBits;
             private uint _tmp;
 
             public void Reset()
             {
-                _bytes.Clear();
+                Count = 0;
                 _maxBits = 8;
                 _usedBits = 0;
                 _tmp = 0;
@@ -727,18 +962,51 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             {
                 var pending = ((ulong)bits << _usedBits) | _tmp;
                 var count = _usedBits + codewordLength;
-                while (count >= _maxBits)
+                var maxBits = _maxBits;
+                if (count < maxBits)
                 {
-                    var value = (byte)(pending & ((1u << _maxBits) - 1u));
-                    _bytes.Add(value);
-                    pending >>= _maxBits;
-                    count -= _maxBits;
-                    _maxBits = value == 0xFF ? 7 : 8;
+                    _tmp = (uint)pending;
+                    _usedBits = count;
+                    return;
+                }
+
+                var position = Count;
+                if (position > _bytes.Length - 5)
+                {
+                    Grow();
+                }
+
+                var bytes = _bytes;
+                var word = (uint)pending;
+                var inverted = ~word;
+                // A zero byte in the complement identifies a byte that needs stuffing.
+                if (maxBits == 8 && (unchecked(inverted - 0x01010101u) & ~inverted & 0x80808080u) == 0)
+                {
+                    var byteCount = count >> 3;
+                    // Bytes beyond the committed count are overwritten on the next append.
+                    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(position, 4), word);
+                    Count = position + byteCount;
+                    _usedBits = count & 7;
+                    _tmp = (uint)(pending >> (byteCount << 3));
+                    return;
+                }
+
+                while (count >= maxBits)
+                {
+                    var value = (byte)(pending & ((1u << maxBits) - 1u));
+                    bytes[position++] = value;
+                    pending >>= maxBits;
+                    count -= maxBits;
+                    maxBits = value == 0xFF ? 7 : 8;
                 }
 
                 _tmp = (uint)pending;
                 _usedBits = count;
+                _maxBits = maxBits;
+                Count = position;
             }
+
+            private void Grow() => Array.Resize(ref _bytes, Math.Max(32, 2 * _bytes.Length));
 
             public void Terminate()
             {
@@ -748,16 +1016,20 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     _tmp |= (uint)((0xFF & ((1 << unused) - 1)) << _usedBits);
                     if (_tmp != 0xFF)
                     {
-                        _bytes.Add((byte)_tmp);
+                        if (Count == _bytes.Length)
+                        {
+                            Grow();
+                        }
+                        _bytes[Count++] = (byte)_tmp;
                     }
                 }
-                else if (_maxBits == 7 && _bytes.Count > 0)
+                else if (_maxBits == 7 && Count > 0)
                 {
-                    _bytes.RemoveAt(_bytes.Count - 1);
+                    Count--;
                 }
             }
 
-            public List<byte> Bytes => _bytes;
+            public void CopyTo(byte[] result) => Buffer.BlockCopy(_bytes, 0, result, 0, Count);
         }
     }
 }

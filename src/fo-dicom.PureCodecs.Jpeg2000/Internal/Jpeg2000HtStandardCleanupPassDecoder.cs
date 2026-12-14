@@ -8,6 +8,9 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         [ThreadStatic]
         private static ushort[]? _scratchBuffer;
 
+        [ThreadStatic]
+        private static uint[]? _magnitudeScratchBuffer;
+
         public static Jpeg2000ClassicCodeBlock Decode(byte[] cleanupPass, int width, int height, int missingMostSignificantBits)
         {
             return Decode(cleanupPass, Array.Empty<byte>(), passCount: 1, width, height, missingMostSignificantBits);
@@ -21,13 +24,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 DecodeCoefficients(cleanupPass, refinementPasses, passCount, width, height, missingMostSignificantBits));
         }
 
-        public static int[] DecodeCoefficients(byte[] cleanupPass, byte[] refinementPasses, int passCount, int width, int height, int missingMostSignificantBits)
+        public static int[] DecodeCoefficients(byte[] cleanupPass, byte[] refinementPasses, int passCount, int width, int height,
+            int missingMostSignificantBits, int[]? coefficientBuffer = null)
         {
             if (cleanupPass == null)
             {
                 throw new ArgumentNullException(nameof(cleanupPass));
             }
 
+            return DecodeSegment(new ArraySegment<byte>(cleanupPass), refinementPasses, passCount, width, height,
+                missingMostSignificantBits, coefficientBuffer);
+        }
+
+        internal static int[] DecodeSegment(ArraySegment<byte> cleanupPass, byte[] refinementPasses, int passCount, int width, int height,
+            int missingMostSignificantBits, int[]? coefficientBuffer)
+        {
             refinementPasses = refinementPasses ?? Array.Empty<byte>();
             if (width <= 0 || height <= 0)
             {
@@ -44,14 +55,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 throw Jpeg2000Binary.CreateException("HTJ2K pure decoder currently supports up to three HT coding passes.");
             }
 
-            if (cleanupPass.Length < 2)
+            if (cleanupPass.Count < 2)
             {
                 throw Jpeg2000Binary.CreateException("HTJ2K cleanup pass is too short.");
             }
 
-            var lcup = cleanupPass.Length;
-            var scup = (cleanupPass[lcup - 1] << 4) + (cleanupPass[lcup - 2] & 0x0F);
-            if (scup < 2 || scup > lcup || scup > 4079)
+            var end = cleanupPass.Offset + cleanupPass.Count;
+            var data = cleanupPass.Array!;
+            var scup = (data[end - 1] << 4) + (data[end - 2] & 0x0F);
+            if (scup < 2 || scup > cleanupPass.Count || scup > 4079)
             {
                 throw Jpeg2000Binary.CreateException("HTJ2K cleanup pass has an invalid Scup locator.");
             }
@@ -66,12 +78,22 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             var sstr = (((width + 3) & ~3) + 2 + 7) & ~7;
             var keepSignificance = passCount > 1;
             var scratch = RentScratch(sstr * (keepSignificance ? (height + 1) / 2 : 2));
-            var coefficients = new int[width * height];
-            DecodeCleanupRows(cleanupPass, width, height, lcup, scup, sstr, scratch, keepSignificance,
+            var sampleCount = checked(width * height);
+            var coefficients = coefficientBuffer;
+            if (coefficients == null || coefficients.Length < sampleCount)
+            {
+                coefficients = new int[sampleCount];
+            }
+            else
+            {
+                // The cleanup pass writes significant samples only.
+                Array.Clear(coefficients, 0, sampleCount);
+            }
+            DecodeCleanupRows(data, width, height, cleanupPass.Offset, end, scup, sstr, scratch, keepSignificance,
                 p, missingMostSignificantBits + 2, coefficients);
             if (passCount > 1)
             {
-                DecodeRefinementPasses(cleanupPass, refinementPasses, passCount, coefficients, width, height, p, sstr, scratch);
+                DecodeRefinementPasses(refinementPasses, passCount, coefficients, width, height, p, sstr, scratch);
             }
 
             return coefficients;
@@ -92,7 +114,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         }
 
         private static void DecodeRefinementPasses(
-            byte[] cleanupPass,
             byte[] refinementPasses,
             int passCount,
             int[] coefficients,
@@ -113,7 +134,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             DecodeSignificancePropagation(refinementPasses, coefficients, sigma, mstr, width, height, bitPlane);
             if (passCount > 2)
             {
-                DecodeMagnitudeRefinement(cleanupPass, refinementPasses, coefficients, sigma, mstr, width, height, bitPlane);
+                DecodeMagnitudeRefinement(refinementPasses, coefficients, sigma, mstr, width, height, bitPlane);
             }
         }
 
@@ -329,7 +350,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
         }
 
-        private static void DecodeMagnitudeRefinement(byte[] cleanupPass, byte[] refinementPasses, int[] coefficients, ushort[] sigma, int mstr, int width, int height, int bitPlane)
+        private static void DecodeMagnitudeRefinement(byte[] refinementPasses, int[] coefficients, ushort[] sigma, int mstr, int width, int height, int bitPlane)
         {
             var reader = new HtReverseMrpReader(refinementPasses);
             var half = 1u << (bitPlane - 2);
@@ -380,13 +401,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         }
 
         private static void DecodeCleanupRows(
-            byte[] cleanupPass, int width, int height, int lcup, int scup, int sstr, ushort[] scratch,
+            byte[] cleanupPass, int width, int height, int start, int end, int scup, int sstr, ushort[] scratch,
             bool keepSignificance, int bitPlane, int mmsbp2, int[] coefficients)
         {
-            var mel = new HtMelSegmentReader(cleanupPass, lcup, scup);
-            var vlc = new HtReverseSegmentReader(cleanupPass, lcup, scup);
-            var magSgn = new HtForwardSegmentReader(cleanupPass, lcup - scup, 0xFF);
-            var vScratch = new uint[width + 4];
+            var mel = new HtMelSegmentReader(cleanupPass, end, scup);
+            var vlc = new HtReverseSegmentReader(cleanupPass, end, scup);
+            var magSgn = new HtForwardSegmentReader(cleanupPass, end - scup, 0xFF, start);
+            // The initial row writes every active entry and the trailing neighbor.
+            var magnitudeScratchLength = ((width + 1) / 2) + 1;
+            var vScratch = _magnitudeScratchBuffer;
+            if (vScratch == null || vScratch.Length < magnitudeScratchLength)
+            {
+                vScratch = _magnitudeScratchBuffer = new uint[magnitudeScratchLength];
+            }
             var run = mel.GetRun();
             var context = 0u;
             var sp = 0;
@@ -410,8 +437,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 context = ((uint)(t0 & 0x10) << 3) | ((uint)(t0 & 0xE0) << 2);
                 vlcValue = vlc.Advance(t0 & 0x7u);
 
-                ushort t1 = 0;
-                t1 = Jpeg2000HtStandardTables.VlcTable0[context + (vlcValue & 0x7F)];
+                var t1 = Jpeg2000HtStandardTables.VlcTable0[context + (vlcValue & 0x7F)];
                 if (context == 0 && x < width)
                 {
                     run -= 2;
@@ -477,7 +503,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
             scratch[sp] = 0;
             scratch[sp + 1] = 0;
-            DecodeMagSgnRow(magSgn, coefficients, width, height, 0, scratch, vScratch, 0, bitPlane, mmsbp2, initial: true);
+            DecodeMagSgnRow(ref magSgn, coefficients, width, height, 0, scratch, vScratch, 0, bitPlane, mmsbp2, initial: true);
 
             var rowStart = 0;
             for (var y = 2; y < height; y += 2)
@@ -513,8 +539,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     context |= ((uint)(scratch[above + 4] & 0x20) << 4);
                     vlcValue = vlc.Advance(t0 & 0x7u);
 
-                    ushort t1 = 0;
-                    t1 = Jpeg2000HtStandardTables.VlcTable1[context + (vlcValue & 0x7F)];
+                    var t1 = Jpeg2000HtStandardTables.VlcTable1[context + (vlcValue & 0x7F)];
                     if (context == 0 && x < width)
                     {
                         run -= 2;
@@ -569,12 +594,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
 
                 scratch[sp] = 0;
                 scratch[sp + 1] = 0;
-                DecodeMagSgnRow(magSgn, coefficients, width, height, rowStart, scratch, vScratch, y, bitPlane, mmsbp2, initial: false);
+                DecodeMagSgnRow(ref magSgn, coefficients, width, height, rowStart, scratch, vScratch, y, bitPlane, mmsbp2, initial: false);
             }
         }
 
         private static void DecodeMagSgnRow(
-            HtForwardSegmentReader reader,
+            ref HtForwardSegmentReader reader,
             int[] coefficients,
             int width,
             int height,
@@ -609,39 +634,36 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     continue;
                 }
 
-                // A full significant column fits in one read for up to 16 bit-planes.
-                if ((inf & 0xF0) == 0xF0 && u > 1 && u <= 16 && hasBottom && x + 1 < width)
+                if (u >= 1 && u <= Jpeg2000HtMagSgnLengths.MaxQuadU && hasBottom && x + 1 < width)
                 {
-                    uint leftVn, rightVn;
-                    if (u <= 8)
-                    {
-                        var n0 = u - ((inf >> 12) & 1);
-                        var n1 = u - ((inf >> 13) & 1);
-                        var n2 = u - ((inf >> 14) & 1);
-                        var n3 = u - ((inf >> 15) & 1);
-                        var bits = reader.ReadBits(n0 + n1 + n2 + n3);
-                        coefficients[dp] = DecodeMagnitude(bits, n0, inf, bitPlane, out _);
-                        coefficients[dp + width] = DecodeMagnitude(bits >> n0, n1, inf >> 1, bitPlane, out leftVn);
-                        coefficients[dp + 1] = DecodeMagnitude(bits >> (n0 + n1), n2, inf >> 2, bitPlane, out _);
-                        coefficients[dp + width + 1] = DecodeMagnitude(bits >> (n0 + n1 + n2), n3, inf >> 3, bitPlane, out rightVn);
-                    }
-                    else
-                    {
-                        DecodeSignificantColumn(reader, coefficients, dp, width, inf, u, bitPlane, out leftVn);
-                        DecodeSignificantColumn(reader, coefficients, dp + 1, width, inf >> 2, u, bitPlane, out rightVn);
-                    }
-                    vScratch[vp] = prevVn | leftVn;
-                    prevVn = rightVn;
+                    var lengths = Jpeg2000HtMagSgnLengths.Packed[(u << 8) | (inf & 0xF0) | (inf >> 12)];
+                    var n0 = lengths & 31;
+                    var n1 = (lengths >> 5) & 31;
+                    var n2 = (lengths >> 10) & 31;
+                    var n3 = (lengths >> 15) & 31;
+                    var count = lengths >> 20;
+                    // With U=1 an embedded sample can take its sign from beyond the quad.
+                    var bits = count <= 32 ? reader.ReadBits(count, u == 1 ? 1 : 0) : reader.ReadWideBits(count);
+                    var mask0 = -((inf >> 4) & 1);
+                    var mask1 = -((inf >> 5) & 1);
+                    var mask2 = -((inf >> 6) & 1);
+                    var mask3 = -((inf >> 7) & 1);
+                    coefficients[dp] = DecodeMagnitude((uint)bits, n0, inf, bitPlane, out _) & mask0;
+                    coefficients[dp + width] = DecodeMagnitude((uint)(bits >> n0), n1, inf >> 1, bitPlane, out var leftVn) & mask1;
+                    coefficients[dp + 1] = DecodeMagnitude((uint)(bits >> (n0 + n1)), n2, inf >> 2, bitPlane, out _) & mask2;
+                    coefficients[dp + width + 1] = DecodeMagnitude((uint)(bits >> (n0 + n1 + n2)), n3, inf >> 3, bitPlane, out var rightVn) & mask3;
+                    vScratch[vp] = prevVn | (leftVn & (uint)mask1);
+                    prevVn = rightVn & (uint)mask3;
                     dp += 2;
                     x += 2;
                     continue;
                 }
 
-                DecodeSample(reader, coefficients, dp, inf, u, bit: 0, bitPlane, out _);
+                DecodeSample(ref reader, coefficients, dp, inf, u, bit: 0, bitPlane, out _);
                 uint vn;
                 if (hasBottom)
                 {
-                    DecodeSample(reader, coefficients, dp + width, inf, u, bit: 1, bitPlane, out vn);
+                    DecodeSample(ref reader, coefficients, dp + width, inf, u, bit: 1, bitPlane, out vn);
                 }
                 else
                 {
@@ -658,10 +680,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     break;
                 }
 
-                DecodeSample(reader, coefficients, dp, inf, u, bit: 2, bitPlane, out _);
+                DecodeSample(ref reader, coefficients, dp, inf, u, bit: 2, bitPlane, out _);
                 if (hasBottom)
                 {
-                    DecodeSample(reader, coefficients, dp + width, inf, u, bit: 3, bitPlane, out prevVn);
+                    DecodeSample(ref reader, coefficients, dp + width, inf, u, bit: 3, bitPlane, out prevVn);
                 }
                 else
                 {
@@ -685,22 +707,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 return 1;
             }
 
-            var emax = 31 - Jpeg2000BitPlaneMath.CountLeadingZeros((currentVn | nextVn) | 2u);
-            return emax;
+            // The low bit guard makes the combined value nonzero and the minimum exponent one.
+            return (int)(BitConverter.DoubleToInt64Bits(currentVn | nextVn | 2u) >> 52) - 1023;
         }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        private static void DecodeSignificantColumn(HtForwardSegmentReader reader, int[] coefficients, int index, int width, int inf, int u, int bitPlane, out uint bottomVn)
-        {
-            var topBits = u - ((inf >> 12) & 1);
-            var bottomBits = u - ((inf >> 13) & 1);
-            var packed = reader.ReadBits(topBits + bottomBits);
-            coefficients[index] = DecodeMagnitude(packed, topBits, inf, bitPlane, out _);
-            coefficients[index + width] = DecodeMagnitude(packed >> topBits, bottomBits, inf >> 1, bitPlane, out bottomVn);
-        }
-
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        private static void DecodeSample(HtForwardSegmentReader reader, int[] coefficients, int index, int inf, int uq, int bit, int bitPlane, out uint vn)
+        private static void DecodeSample(ref HtForwardSegmentReader reader, int[] coefficients, int index, int inf, int uq, int bit, int bitPlane, out uint vn)
         {
             if ((inf & (1 << (4 + bit))) == 0)
             {
@@ -716,19 +728,13 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private static int DecodeMagnitude(uint magSgn, int mn, int inf, int bitPlane, out uint vn)
         {
-            vn = magSgn & MaskLowBits(mn);
+            // The validated U is at most 31 when the cleanup bit-plane is positive.
+            vn = magSgn & ((1u << mn) - 1u);
             vn |= (uint)((inf >> 8) & 1) << mn;
             vn |= 1u;
             var magnitude = (vn + 2u) << (bitPlane - 1);
             return unchecked((int)((magSgn << 31) | magnitude));
         }
-
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-        private static uint MaskLowBits(int bitCount)
-        {
-            return bitCount >= 32 ? uint.MaxValue : (1u << bitCount) - 1u;
-        }
-
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private static uint ReadTwoUShorts(ushort[] data, int index)
@@ -754,7 +760,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             return unchecked((int)((value * 0x01010101u) >> 24));
         }
 
-        private sealed class HtMelSegmentReader
+        private struct HtMelSegmentReader
         {
             private static readonly int[] MelExponents = { 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5 };
 
@@ -768,10 +774,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             private int _numRuns;
             private ulong _runs;
 
-            public HtMelSegmentReader(byte[] data, int lcup, int scup)
+            public HtMelSegmentReader(byte[] data, int end, int scup)
             {
                 _data = data;
-                _offset = lcup - scup;
+                _offset = end - scup;
                 _size = scup - 1;
                 var num = Math.Min(4, _size + 1);
                 for (var i = 0; i < num; i++)
@@ -895,7 +901,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
         }
 
-        private sealed class HtReverseSegmentReader
+        private struct HtReverseSegmentReader
         {
             private readonly byte[] _data;
             private int _offset;
@@ -904,10 +910,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             private int _size;
             private bool _unstuff;
 
-            public HtReverseSegmentReader(byte[] data, int lcup, int scup)
+            public HtReverseSegmentReader(byte[] data, int end, int scup)
             {
                 _data = data;
-                _offset = lcup - 2;
+                _offset = end - 2;
                 _size = scup - 2;
                 var d = _data[_offset--];
                 _tmp = (uint)d >> 4;
@@ -966,8 +972,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 var invertedLowBits = ~value & 0x7F7F7F7Fu;
                 if ((unchecked(invertedLowBits - 0x01010101u) & ~invertedLowBits & 0x80808080u) == 0)
                 {
-                    var reversed = (value >> 24) | ((value >> 8) & 0xFF00)
-                        | ((value << 8) & 0xFF0000) | (value << 24);
+                    var reversed = BinaryPrimitives.ReverseEndianness(value);
                     _tmp |= (ulong)reversed << _bits;
                     _bits += 32;
                     _unstuff = (value & 0xFF) > 0x8F;
@@ -991,21 +996,22 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
         }
 
-        private sealed class HtForwardSegmentReader
+        private struct HtForwardSegmentReader
         {
             private readonly byte[] _data;
             private int _offset;
-            private readonly int _size;
+            private readonly int _end;
             private readonly byte _unstuffLimit;
             private readonly uint _unstuffMask;
             private ulong _tmp;
             private int _bits;
             private int _lastByte = -1;
 
-            public HtForwardSegmentReader(byte[] data, int size, byte unstuffLimit)
+            public HtForwardSegmentReader(byte[] data, int end, byte unstuffLimit, int start = 0)
             {
                 _data = data;
-                _size = size;
+                _offset = start;
+                _end = end;
                 _unstuffLimit = unstuffLimit;
                 _unstuffMask = unstuffLimit * 0x01010101u;
                 for (var i = 0; i < 4; i++)
@@ -1033,10 +1039,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             }
 
             [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-            public uint ReadBits(int bits)
+            public uint ReadBits(int bits, int lookahead = 0)
             {
                 // Even a zero-length sample obtains its sign from the next bit.
-                while (_bits < Math.Max(1, bits))
+                while (_bits < Math.Max(1, bits + lookahead))
                 {
                     ReadWord();
                 }
@@ -1046,9 +1052,48 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                 return value;
             }
 
+            public ulong ReadWideBits(int bits)
+            {
+                if (_bits < bits)
+                {
+                    var missing = bits - _bits;
+                    var byteCount = missing <= 32 ? 4 : 8;
+                    if (_lastByte != _unstuffLimit && _offset <= _end - byteCount)
+                    {
+                        var source = _data.AsSpan(_offset, byteCount);
+                        var word = byteCount == 4
+                            ? BinaryPrimitives.ReadUInt32LittleEndian(source)
+                            : BinaryPrimitives.ReadUInt64LittleEndian(source);
+                        var match = word ^ (_unstuffMask | ((ulong)_unstuffMask << 32));
+                        var stuffingMask = byteCount == 4 ? 0x00808080UL : 0x0080808080808080UL;
+                        if ((unchecked(match - 0x0101010101010101UL) & ~match & stuffingMask) == 0)
+                        {
+                            // Keep the unused high bits of the new word even when the
+                            // combined value would exceed the size of the reservoir.
+                            var wideValue = _tmp | (word << _bits);
+                            var wordBits = byteCount * 8;
+                            _tmp = missing == wordBits ? 0 : word >> missing;
+                            _bits = wordBits - missing;
+                            _offset += byteCount;
+                            _lastByte = (byte)(word >> (wordBits - 8));
+                            return wideValue;
+                        }
+                    }
+
+                    // Drain the reservoir before refilling across its capacity boundary.
+                    var low = ReadBits(32);
+                    return low | ((ulong)ReadBits(bits - 32) << 32);
+                }
+
+                var value = _tmp;
+                _tmp = bits == 64 ? 0 : _tmp >> bits;
+                _bits -= bits;
+                return value;
+            }
+
             private void ReadByte()
             {
-                var value = _offset < _size ? _data[_offset++] : _unstuffLimit;
+                var value = _offset < _end ? _data[_offset++] : _unstuffLimit;
                 var bits = _lastByte == _unstuffLimit ? 7 : 8;
                 _tmp |= (ulong)(value & ((1 << bits) - 1)) << _bits;
                 _bits += bits;
@@ -1062,7 +1107,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     return;
                 }
 
-                if (_lastByte != _unstuffLimit && _offset <= _size - 4)
+                if (_lastByte != _unstuffLimit && _offset <= _end - 4)
                 {
                     var word = BinaryPrimitives.ReadUInt32LittleEndian(_data.AsSpan(_offset, 4));
                     var match = word ^ _unstuffMask;

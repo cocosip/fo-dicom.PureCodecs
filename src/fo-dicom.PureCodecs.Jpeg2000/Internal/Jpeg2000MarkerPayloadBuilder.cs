@@ -61,6 +61,8 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             };
         }
 
+        internal const int TilePartHeaderLength = 14; // SOT segment and SOD marker.
+
         public static byte[] CreateStartOfTile(int tileDataLength)
         {
             return CreateStartOfTile(tileDataLength, tilePartIndex: 0, tilePartCount: 1);
@@ -70,7 +72,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
         {
             var writer = new Jpeg2000ByteWriter();
             writer.WriteUInt16(0);
-            writer.WriteUInt32((uint)(tileDataLength + 14));
+            writer.WriteUInt32((uint)(tileDataLength + TilePartHeaderLength));
             writer.WriteByte((byte)tilePartIndex);
             writer.WriteByte((byte)tilePartCount);
             return writer.ToArray();

@@ -7,6 +7,15 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
     {
         private readonly List<byte> _bytes = new List<byte>();
 
+        public void ReserveAdditionalBytes(int count)
+        {
+            var capacity = checked(_bytes.Count + count);
+            if (capacity > _bytes.Capacity)
+            {
+                _bytes.Capacity = capacity;
+            }
+        }
+
         public void WriteStandalone(byte marker)
         {
             if (Jpeg2000Marker.HasLength(marker))

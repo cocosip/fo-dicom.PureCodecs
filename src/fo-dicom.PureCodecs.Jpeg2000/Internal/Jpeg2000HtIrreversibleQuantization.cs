@@ -115,9 +115,10 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
             var signMask = new Vector<int>(int.MinValue);
             var vectorCombined = Vector<int>.Zero;
             var combined = 0;
-            var target = 0;
+            var scaledStride = (width + 1) & ~1;
             for (var y = 0; y < height; y++, offset += stride)
             {
+                var target = y * scaledStride;
                 var x = 0;
                 if (Vector.IsHardwareAccelerated)
                 {
@@ -148,6 +149,16 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal
                     scaled[target] = encoded;
                     combined |= encoded;
                 }
+
+                if (width != scaledStride)
+                {
+                    scaled[target] = 0;
+                }
+            }
+
+            if ((height & 1) != 0)
+            {
+                Array.Clear(scaled, height * scaledStride, scaledStride);
             }
 
             // The threshold is a power of two, so OR preserves the significance check.
