@@ -346,8 +346,11 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     }
                     ApplyInverseIct(components);
                 }
-                else if (_profile == Jpeg2000DecodeProfile.HighThroughputOpenJph
-                    && targetPixelData.BitsAllocated == 8 && components[0].Precision == 8 && !components[0].IsSigned)
+                else if (targetPixelData.BitsAllocated == 8
+                    && components[0].Precision == 8 && !components[0].IsSigned
+                    && (_profile == Jpeg2000DecodeProfile.HighThroughputOpenJph
+                        || (components[1].Precision == 8 && !components[1].IsSigned
+                            && components[2].Precision == 8 && !components[2].IsSigned)))
                 {
                     return PackUnsignedRgb8Rct(components);
                 }
@@ -397,10 +400,23 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     continue;
                 }
 
-                for (var y = 0; y < block.Height; y++)
+                var plane = component.Coefficients;
+                var componentWidth = component.Width;
+                var destination = block.Y0 * componentWidth + block.X0;
+                for (var y = 0; y < block.Height; y++, destination += componentWidth)
                 {
-                    var destination = ((block.Y0 + y) * component.Width) + block.X0;
-                    Array.Copy(coefficients, y * block.Width, component.Coefficients, destination, block.Width);
+                    var source = y * block.Width;
+                    if (regionOfInterestShift != 0)
+                    {
+                        Array.Copy(coefficients, source, plane, destination, block.Width);
+                        continue;
+                    }
+
+                    // Remove Tier-1 fractional bits while storing the block in the tile plane.
+                    for (var x = 0; x < block.Width; x++)
+                    {
+                        plane[destination + x] = Jpeg2000StandardTier1Decoder.TruncateCoefficient(coefficients[source + x]);
+                    }
                 }
             }
 
@@ -447,7 +463,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 decoder.ResetBlock(block.Width, block.Height, block.Orientation);
             }
 
-            return cod.Transformation == 0
+            return cod.Transformation == 0 || regionOfInterestShift == 0
                 ? decoder.DecodeScaled(block.Data, block.TotalPasses, bitPlaneCount, regionOfInterestShift)
                 : decoder.Decode(block.Data, block.TotalPasses, bitPlaneCount, regionOfInterestShift);
         }

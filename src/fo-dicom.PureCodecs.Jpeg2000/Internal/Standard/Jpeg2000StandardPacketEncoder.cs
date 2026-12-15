@@ -239,17 +239,29 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             {
                 var header = new Jpeg2000PacketBitWriter();
                 header.WriteBit(1);
-                var body = new List<byte>();
+                var body = new List<ArraySegment<byte>>();
+                var bodyLength = 0;
                 foreach (var band in _bands)
                 {
-                    EncodeBandLayer(header, body, blocks, band, layerIndex);
+                    bodyLength += EncodeBandLayer(header, body, blocks, band, layerIndex);
                 }
 
                 header.Align();
-                var bytes = new List<byte>(header.Bytes.Count + body.Count);
-                bytes.AddRange(header.Bytes);
-                bytes.AddRange(body);
-                return bytes.ToArray();
+                var headerBytes = header.Bytes;
+                var bytes = new byte[checked(headerBytes.Count + bodyLength)];
+                for (var i = 0; i < headerBytes.Count; i++)
+                {
+                    bytes[i] = headerBytes[i];
+                }
+
+                var offset = headerBytes.Count;
+                foreach (var segment in body)
+                {
+                    segment.AsSpan().CopyTo(bytes.AsSpan(offset));
+                    offset += segment.Count;
+                }
+
+                return bytes;
             }
 
             /// <summary>
@@ -302,7 +314,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
             private static int EncodeBandLayer(
                 Jpeg2000PacketBitWriter header,
-                List<byte>? body,
+                List<ArraySegment<byte>>? body,
                 IReadOnlyList<Jpeg2000EncodedBlock> blocks,
                 BandPacketState band,
                 int layerIndex)
@@ -359,16 +371,14 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
 
                     header.WriteBit(0);
                     header.WriteBits(byteDelta, state.NumLenBits + FloorLog2(passDelta));
-                    if (body != null)
-                    {
-                        for (var index = state.ByteLength; index < block.DataLength; index++)
-                        {
-                            body.Add(block.Data[index]);
-                        }
-                    }
-                    else
+                    if (body == null)
                     {
                         bodyLength += block.DataLength - state.ByteLength;
+                    }
+                    else if (byteDelta > 0)
+                    {
+                        body.Add(new ArraySegment<byte>(block.Data, state.ByteLength, byteDelta));
+                        bodyLength += byteDelta;
                     }
 
                     state.PassCount = block.PassCount;

@@ -257,6 +257,12 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 var column = stride + stripe + 1;
                 for (var x = 0; x < width; x++, column += stride)
                 {
+                    // Without a candidate, this column cannot gain a significant sample during this pass.
+                    if (rows == 4 && IntPtr.Size == 8 && !HasPropagationCandidate(ref flags[column]))
+                    {
+                        continue;
+                    }
+
                     var index = column;
                     for (var dy = 0; dy < rows; dy++, index++)
                     {
@@ -278,6 +284,20 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     }
                 }
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool HasPropagationCandidate(ref uint columnFlags)
+        {
+            var top = Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<uint, byte>(ref columnFlags));
+            var bottom = Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<uint, byte>(ref Unsafe.Add(ref columnFlags, 2)));
+            const ulong neighbors = ((ulong)SigNeighbors << 32) | SigNeighbors;
+            const ulong carry = (1UL << 44) | (1UL << 12);
+            // Adding the neighbor mask raises bit 12 in each lane with a non-empty neighborhood.
+            // A significant sample has bit 0 set, which cancels the marker in that lane.
+            var topCandidates = ((top & neighbors) + neighbors) & ~(top << 12);
+            var bottomCandidates = ((bottom & neighbors) + neighbors) & ~(bottom << 12);
+            return ((topCandidates | bottomCandidates) & carry) != 0;
         }
 
         private void EncodeMagnitudeRefinement()

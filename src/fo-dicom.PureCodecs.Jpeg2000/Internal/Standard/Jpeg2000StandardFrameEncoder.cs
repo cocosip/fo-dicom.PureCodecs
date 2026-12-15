@@ -272,6 +272,7 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
             }
 
             var packets = new List<byte[]>();
+            var length = 0;
             foreach (var packet in EnumeratePackets(components, progressionOrder, layeredComponents.Count))
             {
                 var key = (packet.ComponentIndex, packet.ResolutionLevel, packet.PrecinctIndex);
@@ -280,17 +281,21 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                     var packetBlocks = FilterPrecinct(
                         layeredComponents[packet.LayerIndex][packet.ComponentIndex][packet.ResolutionLevel],
                         packet.PrecinctIndex);
-                    packets.Add(packetEncoder.EncodePacket(packetBlocks, packet.LayerIndex));
+                    var bytes = packetEncoder.EncodePacket(packetBlocks, packet.LayerIndex);
+                    packets.Add(bytes);
+                    length = checked(length + bytes.Length);
                 }
             }
 
-            var bytes = new List<byte>();
+            var result = new byte[length];
+            var offset = 0;
             foreach (var packet in packets)
             {
-                bytes.AddRange(packet);
+                packet.AsSpan().CopyTo(result.AsSpan(offset));
+                offset += packet.Length;
             }
 
-            return bytes.ToArray();
+            return result;
         }
 
         private static IEnumerable<Jpeg2000PacketModel> EnumeratePackets(

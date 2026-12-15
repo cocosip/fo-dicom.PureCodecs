@@ -677,12 +677,19 @@ namespace FellowOakDicom.PureCodecs.Jpeg2000.Internal.Standard
                 var sampleCount = _width * _height;
                 for (var index = 0; index < sampleCount; index++)
                 {
-                    var value = _data[index];
-                    _data[index] = value >= 0 ? value >> Tier1FractionalBits : -((-value) >> Tier1FractionalBits);
+                    _data[index] = TruncateCoefficient(_data[index]);
                 }
             }
 
             return _data;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static int TruncateCoefficient(int value)
+        {
+            var sign = value >> 31;
+            var magnitude = ((value ^ sign) - sign) >> Tier1FractionalBits;
+            return (magnitude ^ sign) - sign;
         }
 
         private Jpeg2000StandardMqDecoder Mq
