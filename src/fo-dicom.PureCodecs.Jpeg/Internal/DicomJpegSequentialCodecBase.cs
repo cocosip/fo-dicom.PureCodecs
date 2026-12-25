@@ -34,10 +34,6 @@ namespace FellowOakDicom.PureCodecs.Jpeg.Internal
             var jpegParameters = JpegCodecParams.From(parameters);
             ValidateEncodingParameters(jpegParameters);
             ValidateSupportedPixelData(oldPixelData);
-            if (oldPixelData.PhotometricInterpretation == PhotometricInterpretation.PaletteColor)
-            {
-                throw new DicomCodecException("Lossy JPEG cannot preserve PALETTE COLOR indices. Convert to RGB or use a lossless transfer syntax.");
-            }
             NormalizeEightBitContainerMetadata(oldPixelData, newPixelData);
 
             for (var frame = 0; frame < oldPixelData.NumberOfFrames; frame++)

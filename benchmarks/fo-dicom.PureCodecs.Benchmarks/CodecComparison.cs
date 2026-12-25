@@ -75,7 +75,6 @@ internal static partial class CodecComparison
             return false;
         }
 
-        if (color == "PALETTE COLOR" && syntax.IsLossy) { return false; }
         if (!format.IsClassicJpeg) { return true; }
 
         if (syntax == DicomTransferSyntax.JPEGProcess14 || syntax == DicomTransferSyntax.JPEGProcess14SV1)

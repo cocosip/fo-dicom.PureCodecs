@@ -56,8 +56,8 @@ codestream still exercises 4:2:2 decoding. Each matching compressed fixture
 is decoded in its original transfer syntax. The runner splits raw multi-frame
 files into single-frame inputs with zero-based indices in the row names.
 All families select the full applicable corpus by default. Lossy comparisons
-exclude palette indices. For Baseline and Extended, regression tests check that
-both public encoders reject PALETTE COLOR and produce zero frames.
+ exclude palette indices. For Baseline and Extended, regression tests check
+ that both public encoders accept PALETTE COLOR and produce one frame.
 
 Original native fixtures exercise both encoders and both decoders on each
 encoder's output. Compressed fixtures exercise both decoders on the same

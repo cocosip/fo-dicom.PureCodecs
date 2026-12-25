@@ -27,7 +27,7 @@ public sealed class JpegDctCodecRoundTripTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Sequential_dct_encoders_reject_palette_indices_without_writing_frames(bool baseline)
+    public void Sequential_dct_encoders_accept_palette_indices_and_write_one_frame(bool baseline)
     {
         IDicomCodec codec = baseline ? new DicomJpegProcess1Codec() : new DicomJpegProcess2_4Codec();
         var syntax = baseline ? DicomTransferSyntax.JPEGProcess1 : DicomTransferSyntax.JPEGProcess2_4;
@@ -37,9 +37,8 @@ public sealed class JpegDctCodecRoundTripTests
         foreach (var encoder in new[] { codec, reference })
         {
             var output = CreateTargetPixelData(source, syntax);
-            var error = Assert.Throws<DicomCodecException>(() => encoder.Encode(source, output, encoder.GetDefaultParameters()));
-            Assert.Contains("PALETTE COLOR", error.Message);
-            Assert.Equal(0, output.NumberOfFrames);
+            encoder.Encode(source, output, encoder.GetDefaultParameters());
+            Assert.Equal(1, output.NumberOfFrames);
         }
     }
 
